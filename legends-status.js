@@ -288,6 +288,8 @@
     const sicher = ziel.filter(k => k.lv >= R.sicherAb).length;
     const offen = { faellig: Math.max(0, (e.heuteOffen && e.heuteOffen.faellig) || 0), neu: Math.max(0, (e.heuteOffen && e.heuteOffen.neu) || 0) };
     const fertig = offen.faellig + offen.neu === 0;
+    // Geplante freie Tage (e.frei, z. B. Neujahr oder ein selbst gewählter freier Tag): Sie gelten nie als ausgelassen.
+    const frei = new Set((Array.isArray(e.frei) ? e.frei : []).filter(d => typeof d === 'string'));
     // Erster Tag mit Protokoll = Beginn der Eltern-Verbindung (beim ersten Bericht nach dem Update: heute).
     // Davor weiß die App nicht, ob geübt wurde – diese Tage zählen nie gegen das Kind.
     const ersterTag = Object.keys(log).sort()[0] || heute;
@@ -307,7 +309,7 @@
     // Protokolltag. (Geo macht dasselbe zusätzlich vor der ersten Antwort eines neuen Tages; gleiche Regel.)
     for (let i = 14; i >= 1; i--) {
       const d = addDays(heute, -i);
-      if (d <= ersterTag || log[d]) continue;
+      if (d <= ersterTag || log[d] || frei.has(d)) continue;
       const n = karten.filter(k => k.last < d && k.due <= d).length;
       if (n > 0 || neuWarGeplant(d)) log[d] = { a: 0, r: 0, n: 0, s: 0, f: 0, o: Math.max(1, n), k: 0 };
     }
@@ -327,6 +329,10 @@
       else if (x && x.o > 0) s = 'aus';
       else if (x || d < ersterTag) s = 'frei';   // nichts offen, oder vor der Eltern-Verbindung (unbekannt)
       else s = warFaellig(d) ? 'aus' : 'frei';
+      // Vor dem Eintragen des Termins gab es noch keinen Plan: Nach einer ruhigen Zeit beginnt die Vorbereitung bei null
+      // und nicht mit einem Notfallplan. Geübtes (fertig, teil) bleibt stehen.
+      if (s === 'aus' && test && test.seit && d < test.seit) s = 'frei';
+      if (s === 'aus' && frei.has(d)) s = 'frei';
       tage.push({ d, s, a: x ? x.a : 0, r: x ? x.r : 0, min: x ? Math.round(x.s / 60) : 0 });
     }
 
@@ -385,6 +391,8 @@
     if (sw.gelb !== STANDARD.minGelb || sw.rot !== STANDARD.minRot) b.schwellen = sw;
     const fortschritt = fortschrittAus(e.fortschritt);
     if (fortschritt) b.fortschritt = fortschritt;
+    const freiNah = [...frei].filter(d => d >= addDays(heute, -14)).sort();
+    if (freiNah.length) b.frei = freiNah;
     return b;
   }
 
@@ -420,7 +428,11 @@
     const grund = (stufe, text) => gruende.push({ stufe, text });
 
     // War an Tag d (nach dem Bericht) etwas zu tun?
-    const zuTun = i => ((f14[Math.min(i, f14.length - 1)] || 0) > 0) || !!b.neuGeplant;
+    const freieTage = new Set(b.frei || []);
+    const zuTun = i => !freieTage.has(addDays(b.tag, i)) && (((f14[Math.min(i, f14.length - 1)] || 0) > 0) || !!b.neuGeplant);
+    // Tage ohne Meldung: geplante freie Tage dazwischen zählen nicht
+    let stumm = alter;
+    for (let i = 1; i < alter; i++) if (freieTage.has(addDays(b.tag, i))) stumm--;
     const nichtFertigAmBerichtstag = !heuteB.fertig && (heuteB.faellig + heuteB.neu) > 0;
 
     // Lücken zählen nur seit der letzten fertigen Mission (Feld letzteRunde): Wer aufholt, ist wieder im Plan – auch
@@ -475,10 +487,10 @@
         }
       }
       if (endspurt && heuteOffen) grund('gelb', HEUTE_OFFEN);
-      if (alter >= 3) grund('rot', `seit ${alter} Tagen keine Meldung`);
-      else if (alter === 2) grund('gelb', 'seit 2 Tagen keine Meldung');
+      if (stumm >= 3) grund('rot', `seit ${alter} Tagen keine Meldung`);
+      else if (stumm === 2) grund('gelb', `seit ${alter} Tagen keine Meldung`);
     } else {
-      // Ohne Termin keine Ampel (Christian, 07.11.2026): Stufe „pause“, nie gelb oder rot, keine Nachricht.
+      // Ohne Termin keine Ampel (Eltern, 07.11.2026): Stufe „pause“, nie gelb oder rot, keine Nachricht.
       // Was die früheren Regeln finden, bleibt als Hinweis sichtbar (Stufe „info“, gleiche Schwellen wie damals gelb).
       verpasst = verpasstIn(14, false);
       if (verpasst >= 3) grund('info', `${verpasst} Tage in den letzten 2 Wochen nicht geübt, obwohl etwas fällig war`);
@@ -535,7 +547,9 @@
       return { titel: 'Aufholen', text: lang ? 'Heute deine Mission, gern in zwei kurzen Etappen. Dann bist du wieder im Plan.' : 'Heute deine Mission, dann bist du wieder im Plan.' };
     }
     if (test && testIn === 0) return { titel: 'Im Plan ✓', text: `Heute: ${test.titel}. Viel Erfolg!` };
-    const dazu = fertig ? 'Mission geschafft ✓ Dranbleiben zahlt sich aus.' : 'Mach heute deine Mission, dann bleibst du im Plan.';
+    const heuteFrei = alter === 0 && (b.frei || []).includes(b.tag) && b.letzteRunde !== b.tag;
+    const dazu = heuteFrei ? 'Heute ist frei, morgen geht es weiter.'
+      : fertig ? 'Mission geschafft ✓ Dranbleiben zahlt sich aus.' : 'Mach heute deine Mission, dann bleibst du im Plan.';
     return { titel: 'Im Plan ✓', text: (bisTest(test, testIn) + ' ' + dazu).trim() };
   }
 

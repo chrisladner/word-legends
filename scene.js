@@ -1,7 +1,8 @@
 /* Word Legends – Bilder für Präpositionen und Schreibaufgaben (SVG, ohne Abhängigkeiten).
    prep():  Figur + Gegenstand als Emoji, so wie der Frosch und der Schuh im Student's Book S. 20.
    room():  Tisch und Sessel mit Schulsachen in den Farben der Vokabelliste (S.B. S. 20, Üb. 12 B).
-   pencilCase(): offenes Federpennal mit Inhalt (S.B. S. 20, Üb. 12 A). */
+   pencilCase(): offenes Federpennal mit Inhalt (S.B. S. 20, Üb. 12 A).
+   person(): ein oder zwei Piraten zum Beschreiben (S.B. S. 27), dazu groß das Merkmal, um das es geht. */
 window.Scene = (() => {
   const INK = '#131849';
   const COLOURS = {
@@ -250,5 +251,130 @@ window.Scene = (() => {
     return svg(W, H, caseShape + inner, 'scene case');
   }
 
-  return { prep, room, pencilCase, COLOURS, PLACES, SIZE };
+  // ---------- Piraten zum Beschreiben (schreiben.js erfindet sie) ----------
+  const HAAR = { black: '#2B2B33', brown: '#7A4A2B', blonde: '#F3CB52', red: '#D4552B', grey: '#A7ABB8', purple: '#8E4FC9' };
+  const AUGE = { blue: '#1E88E5', green: '#35A04A', brown: '#7A4A2B' };
+  const BUNT = { ...COLOURS, purple: '#8E4FC9' };
+  const HAUT = ['#F6CDA8', '#E3AA7C', '#B97A4E', '#8A5636'];
+  const st = (w = 2.5) => `stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"`;
+
+  // Einzelteile, jeweils um (0,0) gezeichnet – dieselben für die Figur und für die Lupe
+  const TEIL = {
+    haarHinten(h, R) {   // lange Haare fallen über die Schultern
+      return h.len === 'long' ? `<path d="M${-R - 5} ${-4} C${-R - 9} ${-R - 14} ${R + 9} ${-R - 14} ${R + 5} ${-4} L${R + 9} ${R + 30} Q${R - 2} ${R + 37} ${R - 9} ${R + 27} L${-R + 9} ${R + 27} Q${-R + 2} ${R + 37} ${-R - 9} ${R + 30} Z" fill="${HAAR[h.col]}" ${st()}/>` : '';
+    },
+    haarVorne(h, R) {
+      const c = HAAR[h.col];
+      return h.len === 'long'
+        ? `<path d="M${-R - 1} ${2} C${-R - 6} ${-R - 13} ${R + 6} ${-R - 13} ${R + 1} ${2} C${R - 3} ${-9} ${R - 12} ${-R + 9} ${2} ${-R + 7} C${-R + 12} ${-R + 9} ${-R + 3} ${-9} ${-R - 1} 2 Z" fill="${c}" ${st()}/>`
+        : `<path d="M${-R} ${-5} C${-R - 5} ${-R - 11} ${-6} ${-R - 13} ${3} ${-R - 6} C${R - 4} ${-R - 13} ${R + 6} ${-R + 4} ${R} ${-5} L${R - 6} ${-13} L${R - 13} ${-9} L${R - 21} ${-14} L${-3} ${-9} L${-11} ${-14} L${-R + 7} ${-9} Z" fill="${c}" ${st()}/>`;
+    },
+    bart(c, R) {
+      return `<path d="M${-R + 1} ${5} C${-R + 2} ${R + 8} ${-10} ${R + 15} 0 ${R + 15} C10 ${R + 15} ${R - 2} ${R + 8} ${R - 1} ${5} C${R - 7} ${11} ${12} ${8} 0 ${8} C${-12} ${8} ${-R + 7} ${11} ${-R + 1} ${5} Z" fill="${HAAR[c] || BUNT[c]}" ${st()}/>`;
+    },
+    auge(c, r) {
+      return `<ellipse rx="${r}" ry="${r * 1.12}" fill="#fff" ${st(r > 12 ? 3 : 1.6)}/><circle r="${r * 0.66}" fill="${AUGE[c]}"/><circle r="${r * 0.3}" fill="${INK}"/><circle cx="${r * 0.24}" cy="${-r * 0.26}" r="${r * 0.15}" fill="#fff"/>`;
+    },
+    haken(k = 1) {   // Manschette und Haken, Arm kommt von oben
+      return `<g transform="scale(${k})"><path d="M0 7 v7 a9 9 0 1 0 9 9" fill="none" stroke="${INK}" stroke-width="7.5" stroke-linecap="round"/><path d="M0 7 v7 a9 9 0 1 0 9 9" fill="none" stroke="#C9D2E6" stroke-width="3.6" stroke-linecap="round"/><rect x="-8" y="-3" width="16" height="11" rx="3" fill="#8D5B3F" ${st()}/></g>`;
+    },
+    holzbein(l, k = 1) {
+      return `<g transform="scale(${k})"><path d="M-7 0 L7 0 L4 ${l} L-4 ${l} Z" fill="#C98B55" ${st()}/><path d="M-2 5 L-1.5 ${l - 5} M2.5 8 L2 ${l - 9}" stroke="#8A5A36" stroke-width="1.6" stroke-linecap="round"/><rect x="-9" y="-3" width="18" height="6" rx="2" fill="#8D5B3F" ${st(2)}/></g>`;
+    },
+    papagei(c, k = 1) {   // sitzt, Füße bei (0,0)
+      const f = BUNT[c];
+      return `<g transform="scale(${k})"><path d="M-3 -4 L-10 17 L-3 15 L1 -2 Z" fill="${f}" ${st(2)}/><path d="M-9 -8 C-12 -26 -4 -34 4 -34 C12 -34 14 -27 12 -21 C10 -12 8 -2 -1 0 C-6 0 -8 -3 -9 -8 Z" fill="${f}" ${st(2)}/><path d="M-8 -9 C-8 -19 -2 -21 1 -16 C2 -9 -2 -4 -5 -3 Z" fill="rgba(0,0,0,.2)" ${st(1.6)}/><path d="M12 -29 q8 1 5 9 q-4 -1 -6 -4 Z" fill="#FFB300" ${st(1.8)}/><circle cx="5" cy="-27" r="3.4" fill="#fff" ${st(1.4)}/><circle cx="5.6" cy="-27" r="1.4" fill="${INK}"/></g>`;
+    },
+    hut(c, R) {   // breite Krempe, sitzt über den Haaren
+      return `<path d="M${-R - 12} ${-R + 7} Q0 ${-R - 6} ${R + 12} ${-R + 7} Q${R + 5} ${-R - 7} ${R - 4} ${-R - 9} C${R - 5} ${-R - 25} ${-R + 5} ${-R - 25} ${-R + 4} ${-R - 9} Q${-R - 5} ${-R - 7} ${-R - 12} ${-R + 7} Z" fill="${BUNT[c]}" ${st()}/><path d="M${-R + 4} ${-R - 6} Q0 ${-R - 15} ${R - 4} ${-R - 6}" fill="none" stroke="rgba(255,255,255,.75)" stroke-width="3.5"/>`;
+    },
+    nase(big, haut) {
+      return big ? `<path d="M-2 -7 C-11 3 -10 10 0 10 C10 10 11 3 2 -7 Z" fill="${haut}" ${st(2.2)}/>` : `<path d="M-3 3 q3 3.4 6 0" fill="none" ${st(2.2)}/>`;
+    },
+    messstab(y0, y1) {
+      let s = `<rect x="-6" y="${y0}" width="12" height="${y1 - y0}" rx="2" fill="#FFCC2E" ${st(2)}/>`;
+      for (let y = y1 - 12, i = 1; y > y0 + 4; y -= 12, i++) s += `<line x1="-6" y1="${y}" x2="${i % 2 ? -1 : 2}" y2="${y}" stroke="${INK}" stroke-width="1.6"/>`;
+      return s;
+    }
+  };
+
+  // Eine Figur, Füße bei (x, y). mark: Merkmal, das eingekreist wird
+  function figur(p, x, y, mark) {
+    const R = 26, haut = HAUT[p.skin % HAUT.length];
+    const bein = p.tall ? 60 : 28, rumpf = p.tall ? 54 : 40;
+    const kopfY = -(bein + rumpf + R - 4), schulterY = -(bein + rumpf) + 9;
+    const hose = p.pron === 'he' ? '#3E4C94' : '#9A3D6B';
+    const beinL = `<rect x="-19" y="${-bein - 4}" width="16" height="${bein}" rx="4" fill="${hose}" ${st()}/><path d="M-23 0 q0 -8 9 -8 h11 v8 Z" fill="#2B2B33" ${st()}/>`;
+    const beinR = p.leg
+      ? `<rect x="3" y="${-bein - 4}" width="16" height="${bein * 0.45}" rx="4" fill="${hose}" ${st()}/><g transform="translate(11 ${-bein * 0.58})">${TEIL.holzbein(bein * 0.58)}</g>`
+      : `<rect x="3" y="${-bein - 4}" width="16" height="${bein}" rx="4" fill="${hose}" ${st()}/><path d="M3 -8 h11 q9 0 9 8 h-20 Z" fill="#2B2B33" ${st()}/>`;
+    // gestreiftes Leiberl
+    let streifen = '';
+    const leiberl = p.pron === 'he' ? '#E5484D' : '#2FA6C8';
+    for (let sy = schulterY + 6; sy < -bein - 6; sy += 11) streifen += `<rect x="-24" y="${sy}" width="48" height="5" fill="${leiberl}"/>`;
+    const koerper = `<path d="M-24 ${schulterY} q0 -9 10 -9 h28 q10 0 10 9 l-1 ${rumpf - 8} h-46 Z" fill="#fff"/><g>${streifen}</g>
+      <path d="M-24 ${schulterY} q0 -9 10 -9 h28 q10 0 10 9 l-1 ${rumpf - 8} h-46 Z" fill="none" ${st()}/>
+      <rect x="-24" y="${-bein - 8}" width="48" height="8" rx="2" fill="#5B3A22" ${st(2)}/><rect x="-6" y="${-bein - 9}" width="12" height="10" rx="2" fill="#FFCC2E" ${st(2)}/>`;
+    const armLang = p.tall ? 40 : 32;
+    const armL = `<path d="M-23 ${schulterY + 2} q-13 ${armLang * 0.4} -12 ${armLang - 6}" fill="none" stroke="${INK}" stroke-width="15" stroke-linecap="round"/><path d="M-23 ${schulterY + 2} q-13 ${armLang * 0.4} -12 ${armLang - 6}" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round"/><circle cx="-35" cy="${schulterY + armLang + 2}" r="6.5" fill="${haut}" ${st()}/>`;
+    const handX = 35, handY = schulterY + armLang - 4;
+    const armR = `<path d="M23 ${schulterY + 2} q13 ${armLang * 0.4} 12 ${armLang - 6}" fill="none" stroke="${INK}" stroke-width="15" stroke-linecap="round"/><path d="M23 ${schulterY + 2} q13 ${armLang * 0.4} 12 ${armLang - 6}" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round"/>`
+      + (p.hook ? `<g transform="translate(${handX} ${handY})">${TEIL.haken()}</g>` : `<circle cx="${handX}" cy="${schulterY + armLang + 2}" r="6.5" fill="${haut}" ${st()}/>`);
+    const kopf = `<g transform="translate(0 ${kopfY})">
+      <circle cx="${-R}" cy="3" r="6" fill="${haut}" ${st(2)}/><circle cx="${R}" cy="3" r="6" fill="${haut}" ${st(2)}/>
+      <ellipse rx="${R}" ry="${R + 1}" fill="${haut}" ${st()}/>
+      ${p.beard ? TEIL.bart(p.beard, R) : ''}
+      ${TEIL.haarVorne(p.hair, R)}
+      <g transform="translate(-11 -1)">${TEIL.auge(p.eyes, 6.4)}</g><g transform="translate(11 -1)">${TEIL.auge(p.eyes, 6.4)}</g>
+      ${p.pron === 'she' ? `<path d="M-17 -5 l-4 -3 M-18 -2 l-5 -1 M17 -5 l4 -3 M18 -2 l5 -1" ${st(1.8)}/><circle cx="${-R}" cy="13" r="3.4" fill="#FFCC2E" ${st(1.8)}/><circle cx="${R}" cy="13" r="3.4" fill="#FFCC2E" ${st(1.8)}/>` : ''}
+      <g transform="translate(0 8)">${TEIL.nase(p.nose === 'big', haut)}</g>
+      <path d="M-8 ${p.nose === 'big' ? 20 : 16} q8 6 16 0" fill="${p.beard || p.pron === 'she' ? (p.beard ? '#fff' : '#E5484D') : 'none'}" ${st(2.2)}/>
+      ${p.hat ? TEIL.hut(p.hat, R) : ''}</g>`;
+    const vogel = p.parrot ? `<g transform="translate(-27 ${schulterY - 4}) scale(-1 1)">${TEIL.papagei(p.parrot)}</g>` : '';
+    const M = {
+      tall: [0, -(bein + rumpf + 2 * R) / 2, 44, (bein + rumpf + 2 * R) / 2 + 8], hair: [0, kopfY - (p.hair.len === 'long' ? -6 : 14), 42, p.hair.len === 'long' ? 50 : 27],
+      eyes: [0, kopfY - 1, 25, 14], nose: [0, kopfY + 8, 15, 15], beard: [0, kopfY + 25, 34, 23], hook: [handX + 3, handY + 15, 20, 27],
+      leg: [11, -bein * 0.3, 19, bein * 0.36 + 8], parrot: [-29, schulterY - 14, 24, 32], hat: [0, kopfY - R - 5, 45, 22]
+    }[mark];
+    const kreis = M ? `<ellipse class="mark" cx="${M[0]}" cy="${M[1]}" rx="${M[2]}" ry="${M[3]}" fill="none" stroke="#FF5168" stroke-width="4" stroke-dasharray="7 6"/>` : '';
+    return `<g transform="translate(${x} ${y})"><ellipse cx="0" cy="1" rx="40" ry="6" fill="rgba(19,24,73,.14)"/>
+      <g transform="translate(0 ${kopfY})">${TEIL.haarHinten(p.hair, R)}</g>${beinL}${beinR}${armL}${armR}${koerper}${kopf}${vogel}${kreis}</g>`;
+  }
+
+  // Das Merkmal groß in der Lupe; fehlt es, wie ein Verbotsschild durchgestrichen
+  function lupe(p, f, has, x, y, r) {
+    const R = 26, haut = HAUT[p.skin % HAUT.length];
+    const col = c => (has ? c : null);
+    const bild = {
+      tall: () => { const h = p.tall ? 62 : 32; return `<g transform="translate(-14 32)">${TEIL.messstab(-66, 0)}</g><g transform="translate(14 32)"><circle cx="0" cy="${-h + 9}" r="9" fill="${haut}" ${st(2)}/><path d="M-10 0 v${-h + 26} q0 -7 10 -7 q10 0 10 7 V0 Z" fill="#E5484D" ${st(2)}/></g><path d="M-1 ${32 - h} h30" stroke="${INK}" stroke-width="2" stroke-dasharray="4 3"/>`; },
+      hair: () => `<g transform="${p.hair.len === 'long' ? 'translate(0 -10) scale(.86)' : 'translate(0 3) scale(1.12)'}">${TEIL.haarHinten(p.hair, R)}<ellipse rx="${R}" ry="${R + 1}" fill="#fff" ${st()}/>${TEIL.haarVorne(p.hair, R)}</g>`,
+      eyes: () => `<g transform="translate(-19 0)">${TEIL.auge(p.eyes, 16)}</g><g transform="translate(19 0)">${TEIL.auge(p.eyes, 16)}</g>`,
+      nose: () => `<ellipse cy="0" rx="38" ry="40" fill="${haut}" ${st()}/><g transform="translate(-19 -13)">${TEIL.auge(p.eyes, 8)}</g><g transform="translate(19 -13)">${TEIL.auge(p.eyes, 8)}</g><g transform="translate(0 6) scale(${p.nose === 'big' ? 2 : 1.7})">${TEIL.nase(p.nose === 'big', haut)}</g>`,
+      beard: () => `<g transform="translate(0 -14)"><path d="M${-R} -10 V4 a${R} ${R} 0 0 0 ${2 * R} 0 V-10" fill="${haut}" ${st()}/>${TEIL.bart(col(p.beard) || 'brown', R)}<path d="M-8 15 q8 6 16 0" fill="#fff" ${st(2.2)}/></g>`,
+      hook: () => `<g transform="translate(-3 -19)">${TEIL.haken(1.7)}</g>`,
+      leg: () => `<rect x="-14" y="-40" width="28" height="26" rx="4" fill="#3E4C94" ${st()}/><path d="M-24 34 h48" ${st(3)}/><g transform="translate(0 -13)">${TEIL.holzbein(31, 1.5)}</g>`,
+      parrot: () => `<g transform="translate(-3 20)">${TEIL.papagei(col(p.parrot) || 'green', 1.45)}</g>`,
+      hat: () => `<g transform="translate(0 32) scale(1.15)">${TEIL.hut(col(p.hat) || 'black', 22)}</g>`
+    }[f]();
+    const rand = has ? `<circle r="${r}" fill="#fff" ${st(3.5)}/>` : `<circle r="${r}" fill="#fff"/>`;
+    const nein = has ? '' : `<circle r="${r - 1}" fill="none" stroke="#E5383B" stroke-width="8"/><path d="M${-r * 0.7} ${-r * 0.7} L${r * 0.7} ${r * 0.7}" stroke="#E5383B" stroke-width="8"/>`;
+    const k = r / 46;
+    return `<g transform="translate(${x} ${y})">${rand}<g transform="scale(${k})" ${has ? '' : 'opacity=".9"'}>${bild}</g>${nein}</g>`;
+  }
+
+  // who: ein oder zwei Personen · f: Merkmal, um das es geht (fehlt es: nur die Figur) · has: haben sie es?
+  function person(who, f, has) {
+    const W = 340, H = 206, boden = 194;
+    const zwei = who.length > 1;
+    const wand = `<rect width="${W}" height="${H}" rx="18" fill="#EAF4FF"/><path d="M0 168 q${W / 4} -14 ${W / 2} 0 t${W / 2} 0 V${H - 18} a18 18 0 0 1 -18 18 H18 a18 18 0 0 1 -18 -18 Z" fill="#7CC6E8"/>
+      <rect x="0" y="${boden - 8}" width="${W}" height="${H - boden + 8}" fill="#D9A066"/><rect y="${boden - 8}" width="${W}" height="3" fill="${INK}" opacity=".5"/>`;
+    const xs = zwei ? [74, 172] : [f ? 118 : 170];
+    const stab = `<g transform="translate(${zwei ? 14 : f ? 40 : 92} 0)">${TEIL.messstab(18, boden - 6)}</g>`;
+    const fig = who.map((p, i) => figur(p, xs[i], boden, f && (has || f === 'tall') ? f : '')).join('');
+    const bild = svg(W, H, `<defs><clipPath id="wclip"><rect width="${W}" height="${H}" rx="18"/></clipPath></defs><g clip-path="url(#wclip)">${wand}</g>${stab}${fig}${f ? lupe(who[0], f, has, zwei ? 280 : 262, 92, zwei ? 47 : 58) : ''}`, 'scene person');
+    // Ohne Lupe steht eine Person allein da: näher heran
+    return f || zwei ? bild : bild.replace(`viewBox="0 0 ${W} ${H}"`, 'viewBox="72 10 176 196"');
+  }
+
+  return { prep, room, pencilCase, person, COLOURS, PLACES, SIZE };
 })();

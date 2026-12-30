@@ -15,7 +15,7 @@ const TIER_SHORT = ['Neu', '1', '2', '3', '4', '5', '👑'];
 const XP = { type: 10, memo: 5, mc: 5, intro: 5, noTo: 8, hint: 4, typo: 3, levelUp: 5, combo: 10, mission: 20 };
 const OLD_PER_DAY = 6;   // so viele Karten aus älteren Units werden pro Tag höchstens eingestreut
 const TITLES = [[1, 'Rookie'], [4, 'Wortjäger'], [8, 'Vokabel-Profi'], [14, 'Sprach-Ninja'], [22, 'Word Legend']];
-const VERSION = 'wl-v11';   // wie VERSION in sw.js – immer beide zusammen hochzählen (steht im Lagebericht und in der Sicherung)
+const VERSION = 'wl-v12';   // wie VERSION in sw.js – immer beide zusammen hochzählen (steht im Lagebericht und in der Sicherung)
 
 // Gemeinsame Bausteine von Legends HQ (legends-status.js, legends-sync.js). Fehlen sie, z. B. nach einem halben
 // Update ohne Netz, läuft die App wie bisher – nur ohne Plan-Karte und Eltern-Verbindung.
@@ -63,8 +63,10 @@ for (const t of TOPICS) {
 }
 const CARDS = WORDS.concat(GITEMS);
 const EXAM = window.EXAM || null;
-// Reihenfolge, in der die Grammatik-Themen neu dazukommen (je drei Karten im Wechsel)
-const TOPIC_ORDER = ['tobe', 'plural', 'prep', 'therebe', 'questions', 'imper'].filter(id => TOPIC[id]);
+// Grammatik-Themen der Schularbeit: ausdrücklich genannt (EXAM.topics), sonst alle Themen ihrer Units
+const EXAM_TOPICS = new Set((EXAM ? EXAM.topics || TOPICS.filter(t => EXAM.units.includes(t.unit)).map(t => t.id) : []).filter(id => TOPIC[id]));
+// Reihenfolge, in der die Grammatik-Themen neu dazukommen (je drei Karten im Wechsel): die der Schularbeit zuerst
+const TOPIC_ORDER = [...new Set([...EXAM_TOPICS, 'tobe', 'plural', 'prep', 'therebe', 'questions', 'imper', ...TOPICS.map(t => t.id)])].filter(id => TOPIC[id]);
 
 function prep(w) {
   w.kind = 'v';
@@ -103,7 +105,8 @@ function prepGram(it, t) {
     it.full = it.pre + it.main + it.post;
     it.choices = it.opts || t.opts || null;
   }
-  it.say = it.full.split('→').pop().replace(/\s+–\s+/g, ' – ').trim();
+  // Vorgelesen wird nur der englische Satz: ohne ✓ und ✗, ohne Hinweise in Klammern
+  it.say = it.full.split('→').pop().replace(/[✓✗✔✘]/g, ' ').replace(/\([^)]*\)/g, ' ').replace(/\s+–\s+/g, ' – ').replace(/\s+/g, ' ').trim();
 }
 
 function hash(s) {
@@ -147,12 +150,15 @@ function check(w, input, kind) {
   const acc = new Set(w.accept);
   const accNoTo = new Set(w.acceptNoTo);
   if (kind === 'cloze' && w.gap) {
-    acc.add(norm(w.gap));
-    acc.add(norm(w.gap + w.gapTail));
-    accNoTo.forEach(a => acc.add(a));   // im Satz steht das Verb ohne "to"
-    accNoTo.clear();
+    // Im Satz zählt nur, was in die Lücke passt: „I must to break“ und „at at home“ sind kein richtiges Englisch
+    const g = norm(w.gap), gt = norm(w.gap + w.gapTail);
+    const zuLang = a => a !== g && a !== gt && (/^to /.test(a) || ` ${a} `.includes(` ${g} `));
+    if (n === 'to ' + g || [...acc, ...accNoTo].some(a => a === n && zuLang(a))) return { res: 'typo', near: g };
+    [...acc].filter(zuLang).forEach(a => acc.delete(a));
+    acc.add(g); acc.add(gt); accNoTo.clear();
   }
-  if (acc.has(n)) return { res: 'ok' };
+  // Wochentage schreibt man immer groß (Feld cap in words.js): klein getippt ist „fast richtig“
+  if (acc.has(n)) return w.cap && !String(input).includes(w.cap) ? { res: 'typo', near: w.main, klein: true } : { res: 'ok' };
   if (accNoTo.has(n)) return { res: S.settings.strictTo ? 'noTo' : 'ok' };
   // Ein Wort mit ähnlicher Bedeutung (to talk statt to speak) gilt als „fast richtig“
   const syn = (w.syn || []).map(id => BY_ID[id]).find(o => o && (o.accept.has(n) || o.acceptNoTo.has(n)));
@@ -171,13 +177,31 @@ function check(w, input, kind) {
 }
 
 // Grammatik: hier zählt jeder Buchstabe (babys statt babies ist ein Grammatikfehler, kein Tippfehler).
-// Nur ein vergessener Apostroph (Im statt I'm) gilt als „fast“.
+// Nur ein vergessener Apostroph (Im statt I'm) oder ein klein geschriebener Wochentag gilt als „fast“.
+const WOCHENTAG = /\b(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b/g;
 function checkGram(it, input) {
   const n = norm(input);
   if (!n) return { res: 'wrong', empty: true };
-  if (it.accept.has(n)) return { res: 'ok' };
+  if (it.accept.has(n)) {
+    if ((it.main.match(WOCHENTAG) || []).some(tag => !String(input).includes(tag))) return { res: 'typo', near: norm(it.main), klein: true };
+    return { res: 'ok' };
+  }
   const noApo = s => s.replace(/'/g, '');
   for (const a of it.accept) if (noApo(a) === noApo(n)) return { res: 'typo', near: a, apo: true };
+  // Wer den ganzen Satz tippt statt nur die Lücke, hat es genauso gewusst
+  if (it.form === 'gap') {
+    const satz = norm(input.replace(/[✓✗]/g, ' ')), rein = x => norm(x.split('→').pop().replace(/[✓✗]/g, ' ').replace(/\(\s*\)/g, ' '));
+    // auch nur der Satz mit der Lücke („Yes, I am.“, „8 babies“) oder ab der Lücke („am fine“)
+    const vorne = [it.pre, it.pre.split(/→|–|[.?!](?=\s)/).pop(), ''];
+    for (const a of it.answers) for (const vor of vorne) {
+      const ganz = rein(vor + a + it.post);
+      if (ganz === satz) {
+        if (((vor + a + it.post).match(WOCHENTAG) || []).some(tag => !input.includes(tag))) return { res: 'typo', near: norm(a), klein: true };
+        return { res: 'ok' };
+      }
+      if (noApo(ganz) === noApo(satz)) return { res: 'typo', near: norm(a), apo: true };
+    }
+  }
   return { res: 'wrong' };
 }
 
@@ -247,6 +271,7 @@ function fresh() {
     g: {},          // Grammatik-Thema → Tag, an dem die Regelkarte zum ersten Mal kam
     ticks: {},      // Schularbeits-Zettel: abgehakte Punkte (Listening, Reading)
     write: {},      // Schreibaufgaben: gespeicherter Text, geschaffte Sätze
+    auftrag: {},    // Aufträge zur Schularbeit (exam.js, auftraege): id → Tag, an dem er abgehakt wurde
     stats: { xp: 0, streak: 0, best: 0, lastDay: '', answers: 0, right: 0, sessions: 0 },
     day: { date: '', newCount: 0, gCount: 0 },
     ui: { hideInstall: false, onboarded: false },
@@ -265,6 +290,7 @@ function upgrade(s) {
     g: obj(s.g),
     ticks: obj(s.ticks),
     write: obj(s.write),
+    auftrag: obj(s.auftrag),
     stats: { ...d.stats, ...(s.stats || {}) },
     day: { ...d.day, ...(s.day || {}) },
     ui: { ...d.ui, ...(s.ui || {}) },
@@ -273,10 +299,14 @@ function upgrade(s) {
   };
 }
 function load() {
+  let raw = '';
   try {
-    const raw = localStorage.getItem(STORE_KEY);
+    raw = localStorage.getItem(STORE_KEY);
     if (raw) return upgrade(JSON.parse(raw));
-  } catch (e) { /* frisch starten */ }
+  } catch (e) {
+    // Nicht lesbar: frisch starten, den alten Text aber aufheben. Sonst wäre er mit dem ersten Speichern weg.
+    try { if (raw) localStorage.setItem(STORE_KEY + '.kaputt', raw); } catch (e2) { /* kein Platz */ }
+  }
   return fresh();
 }
 let S = load();
@@ -352,7 +382,13 @@ function focusSet() {
   const f = focusUnit();
   return f ? [f] : null;
 }
-function inFocus(c) { const f = focusSet(); return !f || f.includes(c.unit); }
+// In der Schularbeits-Zeit zählen die Vokabeln ihrer Units und genau ihre Grammatik-Themen: Der Plural steht in Unit 1
+// und gehört trotzdem dazu, die Befehlsformen aus derselben Unit nicht.
+function inFocus(c) {
+  if (examActive()) return c.kind === 'g' ? EXAM_TOPICS.has(c.topic) : EXAM.units.includes(c.unit);
+  const f = focusUnit();
+  return !f || c.unit === f;
+}
 function unitTitle(id) { const u = UNITS.find(x => x.id === id); return u ? u.title : id; }
 function unitIndex(c) { return UNITS.findIndex(u => u.id === c.unit); }
 
@@ -380,31 +416,55 @@ function dueCards() { return CARDS.filter(isDue); }
 // Für die Mission: alles Geladene mit Vorrang, aus älteren Units höchstens OLD_PER_DAY pro Tag
 const REVIEW_CAP = 55;   // Schularbeits-Zeit: höchstens so viele Wiederholungen pro Tag
 const EXAM_DAY_CAP = 15; // am Tag der Schularbeit nur eine kurze Aufwärmrunde
+function reviewCap() { return (EXAM && EXAM.wdhMax) || REVIEW_CAP; }
+// Eigene Grenzen für einzelne Tage (EXAM.tage), z. B. ein kurzer Start zu Silvester: { wdh, v, g }
+function tagesGrenze(k, tag = today()) {
+  const t = examActive() && EXAM.tage && EXAM.tage[tag];
+  return t && t[k] !== undefined ? t[k] : null;
+}
+// Alte Karten, die beim Schreiben helfen (EXAM.hilft: Anfang der id, z. B. Farben und Kleidung), kommen zuerst dran
+function helpsExam(c) { return examActive() && (EXAM.hilft || []).some(p => c.id.startsWith(p)); }
 function urgency(a, b) {
   return (S.w[a.id].lv - S.w[b.id].lv) || (effDue(a) < effDue(b) ? -1 : effDue(a) > effDue(b) ? 1 : 0);
 }
+// In der Woche nach der Schularbeit kurze Runden: höchstens 20 Karten am Tag, die wackeligsten zuerst
+const RUHE_TAGE = 7, RUHE_CAP = 20;
+function ruheTag(d) { return !!EXAM && d > EXAM.date && daysBetween(EXAM.date, d) <= RUHE_TAGE && !testDate(); }
 function missionDue() {
-  const due = examMode() ? capReviews(dueCards()) : dueCards();
+  const liste = missionListe();
+  if (!ruheTag(today())) return liste;
+  const t = today();
+  const schon = CARDS.filter(c => S.w[c.id] && S.w[c.id].last === t && S.w[c.id].since !== t).length;
+  return liste.slice().sort(urgency).slice(0, Math.max(0, RUHE_CAP - schon));
+}
+function missionListe() {
+  const due = dueCards();
   if (!focusSet()) return due;
   const t = today();
   const oldDone = CARDS.filter(c => !inFocus(c) && S.w[c.id] && S.w[c.id].last === t && S.w[c.id].since !== t).length;
-  const old = due.filter(c => !inFocus(c))
-    .sort((a, b) => (effDue(a) < effDue(b) ? -1 : effDue(a) > effDue(b) ? 1 : S.w[a.id].lv - S.w[b.id].lv))
+  // Vor der Schularbeit kommen alte Karten nur dazu, wenn sie beim Schreiben helfen (EXAM.hilft)
+  const old = due.filter(c => !inFocus(c) && (!examMode() || !EXAM.hilft || helpsExam(c)))
+    .sort((a, b) => (helpsExam(b) - helpsExam(a)) || (effDue(a) < effDue(b) ? -1 : effDue(a) > effDue(b) ? 1 : S.w[a.id].lv - S.w[b.id].lv))
     .slice(0, Math.max(0, OLD_PER_DAY - oldDone));
-  return due.filter(inFocus).concat(old);
+  // Erst die Karten der Schularbeit heraussuchen, dann deckeln: Sonst besetzen überfällige alte Karten die Plätze
+  const ziel = due.filter(inFocus);
+  return (examMode() ? capReviews(ziel) : ziel).concat(old);
 }
 // Die wackeligsten zuerst; was heute schon wiederholt wurde, zählt mit
 function capReviews(due) {
   const t = today();
-  const done = CARDS.filter(c => S.w[c.id] && S.w[c.id].last === t && S.w[c.id].since !== t).length;
-  const cap = today() === EXAM.date ? EXAM_DAY_CAP : REVIEW_CAP;
+  const done = CARDS.filter(c => inFocus(c) && S.w[c.id] && S.w[c.id].last === t && S.w[c.id].since !== t).length;
+  const heute = tagesGrenze('wdh');
+  const cap = today() === EXAM.date ? EXAM_DAY_CAP : heute === null ? reviewCap() : heute;
   return due.slice().sort(urgency).slice(0, Math.max(0, cap - done));
 }
 // Neue Wörter: Units mit Vorrang zuerst. In der Schularbeits-Zeit bunt gemischt, sonst Unit für Unit.
 function unseenWords() {
   const mixed = examActive();
+  // Was ein Schreibauftrag früh braucht (EXAM.frueh: Anfang der id), rückt in der gemischten Reihenfolge nach vorne
+  const frueh = mixed && EXAM.frueh ? w => (EXAM.frueh.some(p => w.id.startsWith(p)) ? 0.3 : 1) : () => 1;
   return WORDS.filter(w => !S.w[w.id])
-    .sort((a, b) => (inFocus(b) - inFocus(a)) || (mixed ? 0 : unitIndex(a) - unitIndex(b)) || (a.rank - b.rank));
+    .sort((a, b) => (inFocus(b) - inFocus(a)) || (mixed ? 0 : unitIndex(a) - unitIndex(b)) || (a.rank * frueh(a) - b.rank * frueh(b)));
 }
 // Neue Grammatik-Karten: je drei Karten pro Thema im Wechsel, Extra-Karten ganz zum Schluss
 function unseenGram() {
@@ -422,6 +482,10 @@ function newToday(kind = 'v') {
 }
 
 const GRAM_PER_DAY = 6;
+// Tage vor der Schularbeit, an denen nichts Neues mehr kommt: nach EXAM.neuBis (letzter Tag mit neuen Karten), sonst 2
+function examLead() {
+  return EXAM && isDayStr(EXAM.neuBis) ? Math.max(1, daysBetween(EXAM.neuBis, EXAM.date) - 1) : 2;
+}
 // kind 'v' = Vokabeln, 'g' = Grammatik
 function newQuota(kind = 'v') {
   const unseen = kind === 'g' ? unseenGram() : unseenWords();
@@ -432,8 +496,14 @@ function newQuota(kind = 'v') {
     const days = daysBetween(today(), t);
     const forTest = unseen.filter(inFocus).length;
     // Neues bis wenige Tage vor dem Test verteilen – die letzten Tage gehören der Wiederholung
-    const lead = examMode() ? 2 : 1;
+    const lead = examMode() ? examLead() : 1;
+    if (examMode() && days === 0) return 0;   // am Tag der Schularbeit nur aufwärmen
     if (days >= 1 && forTest) per = Math.max(per, Math.ceil((forTest + done) / Math.max(1, days - lead)));
+    // Nach ausgelassenen Tagen nicht alles auf einmal: höchstens EXAM.neuMax am Tag, in den letzten zwei Tagen die Hälfte
+    const max = examMode() && EXAM.neuMax && EXAM.neuMax[kind];
+    const heute = examMode() ? tagesGrenze(kind) : null;
+    if (heute !== null) per = Math.min(per, heute);
+    else if (max) per = Math.min(per, days <= 2 ? Math.ceil(max / 2) : max);
   }
   let q = Math.max(0, Math.min(unseen.length, per - done));
   if (kind === 'g' && q > 0) q = Math.min(unseen.length, Math.ceil(q / 3) * 3);   // ganze Dreiergruppen
@@ -508,17 +578,62 @@ function tierCounts() {
   return c;
 }
 
+// Freie Tage vor der Schularbeit: geplante (EXAM.frei, z. B. Neujahr), der Tag der Schularbeit selbst und der „Landgang“ –
+// ein freier Tag, den sich das Kind aussucht (EXAM.landgang = wie viele). Sie zählen nie als verpasst: nicht für die
+// Serie, nicht für die Plan-Karte, nicht für den Lagebericht.
+function landgangTage() { const l = S.ui.landgang; return EXAM && l && l.id === EXAM.id ? l.tage || [] : []; }
+function landgangFrei() { return examActive() && today() < EXAM.date ? Math.max(0, (EXAM.landgang || 0) - landgangTage().length) : 0; }
+function landgangNehmen(tage) { S.ui.landgang = { id: EXAM.id, tage: [...landgangTage(), ...tage] }; }
+function freieTage() { return EXAM ? [...Object.keys(EXAM.frei || {}), EXAM.date, ...landgangTage()] : []; }
+function geuebtHeute() { const e = S.log[today()]; return S.stats.lastDay === today() || !!e && (e.a || 0) + (e.n || 0) > 0; }
+function rundeFertig() { const n = newCounts(); return missionDue().length + n.v + n.g === 0; }
+// Heute frei? Wer trotzdem die ganze Runde macht, bekommt einen normalen Tag. Eine angefangene Runde ändert nichts.
+function heuteFrei() { return examActive() && today() !== EXAM.date && freieTage().includes(today()) && !(geuebtHeute() && rundeFertig()); }
+
 // Streak: reißt nur, wenn an einem verpassten Tag wirklich etwas zu tun gewesen wäre.
 // Muss geprüft werden, bevor am neuen Tag geübt wird – danach sind die Fälligkeiten schon verschoben.
+function verpassteTage() {
+  const last = S.stats.lastDay, frei = new Set(freieTage()), out = [];
+  if (!last || daysBetween(last, today()) > 60) return out;
+  for (let d = addDays(last, 1); d < today(); d = addDays(d, 1)) {
+    if (!frei.has(d) && !CARDS.every(c => S.w[c.id] && S.w[c.id].due > d)) out.push(d);
+  }
+  return out;
+}
 function refreshStreak() {
   const last = S.stats.lastDay;
   if (!last || !S.stats.streak || daysBetween(last, today()) <= 1) return;
-  const yesterday = addDays(today(), -1);
-  const onlyRestDays = CARDS.every(c => S.w[c.id] && S.w[c.id].due > yesterday);
-  if (!onlyRestDays) { S.stats.streak = 0; save(); }
+  const fehlt = daysBetween(last, today()) > 60 ? null : verpassteTage();
+  if (fehlt && !fehlt.length) return;
+  // Ein ausgelassener Tag ist der Landgang, solange noch einer übrig ist. Tage vor dem Beginn des Plans verbrauchen ihn nicht.
+  const uebrig = Math.max(0, ((EXAM && EXAM.landgang) || 0) - landgangTage().length);
+  if (fehlt && fehlt.length <= uebrig && fehlt.every(d => d >= (EXAM.eingetragen || '') && d < EXAM.date)) landgangNehmen(fehlt);
+  else { S.ui.riss = { tage: fehlt || [], n: S.stats.streak }; S.stats.streak = 0; }
+  save();
+}
+// Ein Auftrag war schon am geplanten Tag gemacht und wird erst jetzt abgehakt (Probe am Samstag, Haken am Sonntag):
+// Der Tag zählt, als wäre er damals abgehakt worden. Landgang und Serie kommen zurück.
+function tagNachtragen(d) {
+  const riss = S.ui.riss, offen = landgangTage().includes(d) || S.stats.lastDay < d;
+  if (landgangTage().includes(d)) S.ui.landgang.tage = landgangTage().filter(x => x !== d);
+  const rest = riss ? riss.tage.filter(x => x !== d) : [];
+  if (riss && riss.tage.length && riss.tage.every(x => x >= d) && rest.length <= landgangFrei()) {
+    if (rest.length) landgangNehmen(rest);   // der Tag danach wird der Landgang
+    S.stats.streak += riss.n + 1; delete S.ui.riss;
+  } else if (offen) S.stats.streak += 1;
+  if (S.stats.lastDay < d) S.stats.lastDay = d;
+  S.stats.best = Math.max(S.stats.best, S.stats.streak);
+}
+// Die Schularbeit ist die Mission ihres Tages: Danach ist er in der Plan-Karte und für die Eltern geschafft
+function schularbeitGeschrieben() {
+  if (!EXAM || !STATUS || !(examVorbei() || today() > EXAM.date) || !S.stats.lastDay || S.stats.lastDay < (EXAM.eingetragen || EXAM.date) || daysBetween(EXAM.date, today()) > 7) return;
+  const e = STATUS.eintrag(S.log, EXAM.date);
+  if (!e.f) { e.f = 1; save(); }
 }
 function markDay() {
   const t = today();
+  // Heute Landgang genommen und dann doch die ganze Runde gemacht: Der freie Tag bleibt für später
+  if (landgangTage().includes(t) && rundeFertig()) S.ui.landgang.tage = landgangTage().filter(d => d !== t);
   if (S.stats.lastDay === t) return false;
   S.stats.streak += 1;
   S.stats.best = Math.max(S.stats.best, S.stats.streak);
@@ -593,7 +708,7 @@ function practiceType(id) { return BY_ID[id].kind === 'g' ? 'grev' : 'type'; }
 function buildPractice(ids) { return shuffle(ids).map(id => ({ id, type: practiceType(id), practice: true })); }
 function hardestIds(n) {
   const score = st => st.bad - st.ok * 0.25;
-  return collectedCards()
+  return collectedCards().filter(c => !examActive() || inFocus(c))
     .sort((a, b) => (S.w[a.id].lv - S.w[b.id].lv) || (score(S.w[b.id]) - score(S.w[a.id])))
     .slice(0, n).map(c => c.id);
 }
@@ -610,17 +725,18 @@ function buildTopic(tid) {
     .slice(0, Math.max(0, 10 - due.length - fresh.length)).map(it => ({ id: it.id, type: 'grev', practice: true }));
   return [...due, ...fresh, ...rest];
 }
-// Generalprobe: so viele Aufgaben pro Teil wie in einer kurzen Schularbeit
-const EXAM_PARTS = [['plural', 4], ['tobe', 4], ['therebe', 3], ['prep', 3], ['questions', 3], ['imper', 3]];
+// Generalprobe: Aufgaben pro Teil aus exam.js (probe), sonst 12 Vokabeln und 3 Aufgaben je Thema.
+// probe: { vocab: 14, gram: [['havegot', 4], …], write: ['person', 'week'] } – write nennt die Schreib-Arten (WRITE)
 function buildExam() {
+  const P = (EXAM && EXAM.probe) || {};
   const pick = (list, n) => shuffle(list.filter(c => S.w[c.id])).concat(shuffle(list.filter(c => !S.w[c.id]))).slice(0, n);
   const tasks = [];
   const units = EXAM ? EXAM.units : UNITS.map(u => u.id);
-  const perUnit = Math.ceil(12 / units.length);
-  units.forEach(u => pick(WORDS.filter(w => w.unit === u), perUnit).forEach(w => tasks.push({ id: w.id, type: 'test', sec: 'v' })));
-  EXAM_PARTS.forEach(([tid, n]) => pick(TOPIC[tid].items, n).forEach(it => tasks.push({ id: it.id, type: 'gtest', sec: tid })));
-  const room = makeRoom(4);
-  tasks.push({ id: 'w', type: 'wtest', sec: 'write', room, target: 0 }, { id: 'w', type: 'wtest', sec: 'write', room, target: 1 });
+  const perUnit = Math.ceil((P.vocab || 12) / units.length);
+  units.forEach(u => pick(vocabOf(u), perUnit).forEach(w => tasks.push({ id: w.id, type: 'test', sec: 'v' })));
+  const gram = P.gram || [...EXAM_TOPICS].map(id => [id, 3]);
+  gram.filter(([tid]) => TOPIC[tid]).forEach(([tid, n]) => pick(gramOf(tid), n).forEach(it => tasks.push({ id: it.id, type: 'gtest', sec: tid })));
+  for (const w of P.write || ['scene', 'scene']) tasks.push({ ...WRITE[w].make(1)[0], id: 'w', type: 'wtest', w, sec: 'write' });
   return tasks;
 }
 
@@ -1087,6 +1203,7 @@ function home() {
   SES = null;
   document.body.classList.remove('in-session');
   refreshStreak();
+  schularbeitGeschrieben();
   const due = missionDue();
   const nn = newCounts();
   const quota = nn.v + nn.g;
@@ -1100,8 +1217,9 @@ function home() {
   const eyebrow = `Heute${!exam && focus ? ` · Schwerpunkt ${esc(unitTitle(focus))}` : ''}`;
 
   let mission;
-  if (due.length || quota) {
-    const mins = Math.max(1, Math.round((due.length * 10 + nn.v * 18 + nn.g * 12) / 60));
+  if (exam) mission = '';   // steht in der Ziel-Karte (zielHTML)
+  else if (due.length || quota) {
+    const mins = minutes(due.length, nn);
     const oldN = due.filter(c => !inFocus(c)).length;
     const news = [];
     if (nn.v) news.push(`<b>${nn.v}</b> ${nn.v === 1 ? 'neues Wort' : 'neue Wörter'}`);
@@ -1119,9 +1237,9 @@ function home() {
   } else {
     const tomorrow = addDays(today(), 1);
     const dueTomorrow = collectedCards().filter(c => effDue(c) <= tomorrow);
-    const nTomorrow = focusSet()
+    const nTomorrow = Math.min(ruheTag(tomorrow) ? RUHE_CAP : Infinity, focusSet()
       ? dueTomorrow.filter(inFocus).length + Math.min(OLD_PER_DAY, dueTomorrow.filter(c => !inFocus(c)).length)
-      : dueTomorrow.length;
+      : dueTomorrow.length);
     const extra = pickNew(5).length + pickGram(3).length;
     let next = '';
     if (nTomorrow) next = `Morgen ${nTomorrow === 1 ? 'ist' : 'sind'} <b>${nTomorrow}</b> ${nTomorrow === 1 ? 'Karte' : 'Karten'} wieder geladen.`;
@@ -1160,13 +1278,13 @@ function home() {
       <button class="icon-btn" type="button" data-act="settings" aria-label="Einstellungen">⚙︎</button>
     </header>
     <div class="pills">
-      <div class="pill streak ${streak ? '' : 'off'}">🔥 ${streak} ${streak === 1 ? 'Tag' : 'Tage'}</div>
+      ${streak ? `<div class="pill streak">🔥 ${streak} ${streak === 1 ? 'Tag' : 'Tage'}</div>` : ''}
       <div class="pill level">★ Level ${L.lvl}<span class="xpmini"><i style="width:${Math.round(L.into / L.need * 100)}%"></i></span></div>
       ${testPill}
+      ${landgangFrei() && addDays(today(), 1) !== EXAM.date ? `<button class="pill landgang" type="button" data-act="landgang" aria-label="Landgang: ${landgangFrei()} freier Tag">⚓ ${landgangFrei()}</button>` : ''}
     </div>
-    <div class="panel mission">${mission}</div>
-    ${planSlot()}
-    ${exam ? examPanel() : ''}
+    ${exam ? zielHTML(due, nn) : `<div class="panel mission">${mission}</div>`}
+    ${exam && examVorbei() ? '' : planSlot()}
     ${installHint}
     <div class="shelf">
       <div class="shelf-head"><h2>Deine Sammlung</h2><span>${collected} von ${WORDS.length}</span></div>
@@ -1184,6 +1302,20 @@ function home() {
     </div>
     <button class="btn big ghostish" type="button" data-act="rules">📘 Grammatik-Regeln</button>
   </section>`;
+}
+// Ehrliche Zeitangabe für die Mission: Sekunden je Karte aus legends-status.js (Wiederholung mit einem Anteil Fehler,
+// neue Vokabel mit allen drei Schritten), angepasst an das eigene Tempo der letzten Übungstage.
+function minutes(nDue, nn) {
+  const W = { due: 11.5, v: 30, g: 17 };
+  let geschaetzt = 0, gemessen = 0;
+  const heute = today();
+  for (const [d, e] of Object.entries(S.log)) {
+    if (d >= heute || daysBetween(d, heute) > 21 || (e.a || 0) + (e.n || 0) < 10) continue;
+    geschaetzt += e.a * W.due + e.n * 25;
+    gemessen += e.s || 0;
+  }
+  const tempo = geschaetzt ? Math.max(0.7, Math.min(1.4, gemessen / geschaetzt)) : 1;
+  return Math.max(1, Math.round((nDue * W.due + nn.v * W.v + nn.g * W.g) * tempo / 60));
 }
 
 // ---------- Plan-Karte: dieselbe Ampel, die Mama und Papa sehen – im Ton fürs Kind, ohne Rot, ohne Minuten, ohne XP ----------
@@ -1225,7 +1357,15 @@ function planHTML(p) {
   const tone = { rot: 'sos', gelb: 'catch', gruen: 'ok' }[u.stufe] || 'calm';
   // Die letzten 7 Tage: sechs aus dem Bericht, dazu heute (noch offen ist heute kein verpasster Tag)
   const t = today(), e = S.log[t] || {};
-  const todayState = e.f ? 'fertig' : (e.a || 0) + (e.n || 0) > 0 ? 'teil' : b.heute.faellig + b.heute.neu > 0 ? 'offen' : 'frei';
+  // In der Schularbeits-Zeit: Solange ② offen ist, ist erst die Runde geschafft. Und „Nachholen musst du nichts“ verträgt sich
+  // nicht mit „Aufholen“ oder „Notfallplan“. Für die Eltern bleibt beides, wie es ist.
+  const exam = examMode(), nochZwei = exam && !!e.f && !heuteFrei() && !!auftragHeute().dran;
+  const titel = (exam && { rot: 'Zusammen planen', gelb: 'Weiter geht’s' }[u.stufe]) || u.kind.titel;
+  let text = u.kind.text;
+  if (exam && u.stufe === 'rot') text = b.heute.fertig ? 'Mission geschafft, stark! Morgen geht es weiter.' : 'Schaut heute zusammen, wie es weitergeht. Das geht sich aus.';
+  if (exam && heuteFrei()) text = text.replace(/Mission geschafft.*$/, 'Heute ist frei, morgen geht es weiter.');
+  if (nochZwei) text = text.replace(/Mission geschafft.*$/, 'Runde geschafft ✓ Jetzt noch ②.');
+  const todayState = nochZwei ? 'teil' : e.f ? 'fertig' : (e.a || 0) + (e.n || 0) > 0 ? 'teil' : b.heute.faellig + b.heute.neu > 0 ? 'offen' : 'frei';
   const days = b.tage.slice(-6).map(x => ({ d: x.d, s: x.s })).concat({ d: t, s: todayState, today: true });
   const dots = days.map(x => {
     const [y, m, d] = x.d.split('-').map(Number);
@@ -1234,8 +1374,8 @@ function planHTML(p) {
     return `<li class="pday ${x.s}${x.today ? ' today' : ''}" aria-label="${x.today ? 'Heute' : WEEKDAYS[wd]}: ${DAY_STATE[x.s] || ''}"><i aria-hidden="true"></i><span aria-hidden="true">${name}</span></li>`;
   }).join('');
   return `<div class="panel plan ${tone}" id="plan">
-    <div class="plan-head"><span class="eyebrow">Dein Plan</span><span class="plan-stamp">${esc(u.kind.titel)}</span></div>
-    <p class="plan-text">${esc(u.kind.text)}</p>
+    <div class="plan-head"><span class="eyebrow">Dein Plan</span><span class="plan-stamp">${esc(titel)}</span></div>
+    <p class="plan-text">${esc(text)}</p>
     <ol class="plan-days" aria-label="Die letzten 7 Tage">${dots}</ol>
     <p class="fineprint">Das sehen Mama und Papa auch.</p>
   </div>`;
@@ -1252,30 +1392,310 @@ function dateLabel(ds) {
 function avg(xs) { return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0; }
 // Wie sicher sitzt eine Karte? Ab Stufe 3 wurde sie nach Pausen von 1 und 2 Tagen noch gewusst
 function cardScore(c) { const st = S.w[c.id]; return st ? [0, 0.35, 0.7, 1, 1, 1, 1][st.lv] : 0; }
+function cardsScore(list) { return avg(list.map(cardScore)); }
+function vocabOf(unit) { return WORDS.filter(w => w.unit === unit); }
+function gramOf(topic) { return TOPIC[topic] ? TOPIC[topic].items.filter(it => !it.bonus) : []; }
+// Schreib-Training in der App: so viele perfekte Sätze gelten als geschafft
+const WRITE_GOAL = { case: 3, scene: 8, person: 8, week: 8 };
+function writeProgress(task) {
+  const w = S.write[task] || {};
+  if (task === 'me') return w.ok ? 1 : w.text ? 0.4 : 0;
+  return Math.min(1, (w.done || 0) / (WRITE_GOAL[task] || 8));
+}
 function partProgress(p) {
-  if (p.kind === 'vocab') return avg(WORDS.filter(w => w.unit === p.unit).map(cardScore));
-  if (p.kind === 'gram') return avg(TOPIC[p.topic].items.filter(it => !it.bonus).map(cardScore));
+  if (p.kind === 'vocab') return cardsScore(vocabOf(p.unit));
+  if (p.kind === 'gram') return cardsScore(gramOf(p.topic));
   if (p.kind === 'tick') { const t = S.ticks[p.id] || []; return p.ticks.filter((_, i) => t[i]).length / p.ticks.length; }
-  if (p.kind === 'write') {
-    const w = S.write[p.task] || {};
-    if (p.task === 'me') return w.ok ? 1 : w.text ? 0.4 : 0;
-    return Math.min(1, (w.done || 0) / (p.task === 'case' ? 3 : 8));
-  }
+  if (p.kind === 'auftrag') return avg(p.ids.map(id => (AUFTRAG[id] && auftragDone(AUFTRAG[id]) ? 1 : 0)));
+  if (p.kind === 'write') return writeProgress(p.task);
   return 0;
 }
-const PART_WEIGHT = { vocab: 3, gram: 1, write: 1, tick: 0.5 };
-function examReadiness() {
-  let sum = 0, wsum = 0;
-  for (const p of EXAM.parts) { const w = PART_WEIGHT[p.kind] || 1; sum += w * partProgress(p); wsum += w; }
-  return wsum ? sum / wsum : 0;
+// Kein trauriges Gesicht: Was wenig geübt ist, war meistens einfach noch nicht dran
+function face(v) { return v >= 0.85 ? '😃' : v >= 0.5 ? '🙂' : v > 0.15 ? '😐' : '🌱'; }
+
+// ---------- Aufträge: was neben der App dran ist (digi4school, laut lesen, Blätter), jeder mit seinem Tag ----------
+// Steht in exam.js (auftraege). Abgehakt wird mit Datum in S.auftrag; ein Auftrag in der App (auto) hakt sich selbst ab.
+const AUFTRAEGE = (EXAM && EXAM.auftraege) || [];
+const AUFTRAG = Object.create(null);
+AUFTRAEGE.forEach(a => { AUFTRAG[a.id] = a; });
+const AUFTRAG_ICON = { digi: '💻', laut: '🗣️', blatt: '✏️', probe: '📝', app: '📱' };
+function auftragDone(a) { return a.auto ? writeProgress(a.auto) >= 1 : !!S.auftrag[a.id]; }
+function auftragDay(a) { return a.auto ? (auftragDone(a) ? (S.write[a.auto] || {}).date || '' : '') : S.auftrag[a.id] || ''; }
+// Felder für die Reihenfolge: vor = bleibt dran, bis er erledigt ist, längstens bis zum Tag bis (Probe, Verbessern: Sonst
+// wäre nach einer vergessenen Probe die Runde bis zur Schularbeit freiwillig) · nach = erst am Tag nach diesem
+// Auftrag · statt = ersetzt an seinem Tag die Runde. Was vor der Probe offen blieb, ist mit ihr verfallen: Die Probe zeigt
+// ohnehin, was noch fehlt. Abhaken lässt es sich in der Liste trotzdem.
+const PROBE = AUFTRAEGE.find(a => a.statt) || null;
+function auftragBereit(a) { const v = a.nach && AUFTRAG[a.nach]; return !v || (auftragDone(v) && auftragDay(v) < today()); }
+function auftragVerfallen(a) { return !auftragDone(a) && ((!!PROBE && a.ab < PROBE.ab && today() >= PROBE.ab) || (!!a.bis && today() > a.bis)); }
+// Heute dran: was Vorrang hat, sonst der Auftrag dieses Tages, sonst der älteste, der noch offen ist (nie an einem
+// freien oder leichten Tag). Mehr als einer ist nie Pflicht.
+function auftragHeute() {
+  const t = today();
+  const offen = AUFTRAEGE.filter(a => a.ab <= t && !auftragDone(a) && !auftragVerfallen(a) && auftragBereit(a));
+  const erledigt = AUFTRAEGE.filter(a => auftragDay(a) === t);
+  const ruhig = heuteFrei() || (EXAM.leicht || []).includes(t);
+  const dran = offen.find(a => a.vor) || (erledigt.some(a => a.vor) ? null : offen.find(a => a.ab === t)
+    || (erledigt.length || ruhig ? null : offen[0])) || null;
+  return { dran, erledigt, offen, rest: offen.filter(a => a !== dran) };
 }
-function face(v) { return v >= 0.85 ? '😃' : v >= 0.5 ? '🙂' : v > 0.15 ? '😐' : '😟'; }
-function planTip(d) {
-  if (d <= 0) return 'Heute ist die Schularbeit – viel Glück! Eine kurze Aufwärmrunde in der Früh reicht.';
-  if (d === 1) return 'Morgen ist die Schularbeit. Heute die Mission und die Generalprobe – dann früh schlafen gehen, im Schlaf festigt sich das Gelernte.';
-  if (d <= 3) return 'Endspurt: Jetzt kommt jede Karte noch einmal dran. Mach in diesen Tagen auch die Generalprobe.';
-  return `Jeden Tag die Mission machen. Alle neuen Karten sind bis ${dateLabel(addDays(EXAM.date, -3)).split(',')[0]} verteilt, danach wird nur noch wiederholt.`;
+// Am Tag der Probe ist die Runde freiwillig, längstens bis zum Tag bis. Danach zählt jede Runde, auch wenn die Probe spät
+// nachkommt: Die drei Tage davor sind die wichtigsten.
+function stattRunde() {
+  if (!PROBE || (PROBE.bis && today() > PROBE.bis)) return false;
+  const A = auftragHeute();
+  return !!((A.dran && A.dran.statt) || A.erledigt.some(a => a.statt));
 }
+function missionFertig() { return !auftragHeute().dran && (heuteFrei() || stattRunde() || rundeFertig()); }
+
+// ---------- Ziel-Karte: Countdown, große Zahl, Balken mit Ziellinie, darunter die Mission des Tages ----------
+const ZIELLINIE = (EXAM && EXAM.ziellinie) || 90;
+function linie(b) { return b.linie || ZIELLINIE; }   // ein Balken darf eine eigene Linie haben
+function pct(x) { return x >= 1 ? 100 : Math.max(0, Math.floor(x * 100 + 1e-9)); }   // 89,9 ist noch nicht über der Linie
+function balkenListe() {
+  if (EXAM && EXAM.balken) return EXAM.balken;
+  return EXAM ? [...EXAM.units.map(u => ({ id: u, titel: 'Wörter ' + unitTitle(u), units: [u] })), { id: 'gram', titel: 'Grammatik', gram: true }] : [];
+}
+function balkenWert(b) {
+  if (b.units) return cardsScore(b.units.flatMap(vocabOf));
+  if (b.gram) return cardsScore([...EXAM_TOPICS].flatMap(gramOf));
+  if (b.auftraege) return AUFTRAEGE.length ? AUFTRAEGE.filter(auftragDone).length / AUFTRAEGE.length : 1;
+  return 0;
+}
+// Prozent und BEREIT rechnen nur aus den Karten: Einen Auftrag abzuhaken ist kein Können, und ein ausgelassener sperrt nichts.
+// Die Aufträge stehen als eigene Zeile darunter (und im Bericht für die Eltern als Balken).
+function zielStand() {
+  const alle = balkenListe().map(b => { const wert = balkenWert(b); return { ...b, wert, prozent: pct(wert) }; });
+  const balken = alle.filter(b => !b.auftraege);
+  const wert = avg(balken.map(b => b.wert));
+  return {
+    balken, auftraege: alle.find(b => b.auftraege) || null, wert, prozent: pct(wert),
+    bereit: balken.length > 0 && balken.every(b => b.prozent >= linie(b)),
+    perfekt: balken.length > 0 && balken.every(b => b.prozent >= 100)
+  };
+}
+// BEREIT schon einmal verdient? Gilt nur für diese Schularbeit
+function warBereit() { const x = S.ui.bereit; return !!x && x.id === EXAM.id; }
+// Letzter Abend nach der Mission und Tag der Schularbeit: Was sich nicht mehr holen lässt, steht auch nicht mehr da
+function nichtsMehrOffen() { return today() === EXAM.date || (addDays(today(), 1) === EXAM.date && missionFertig()); }
+function balkenHTML(b) {
+  const p = b.prozent, over = p >= linie(b), zuSpaet = nichtsMehrOffen();
+  return `<button class="zrow ${over ? 'over' : ''}" type="button" data-act="balken" data-id="${esc(b.id)}" aria-label="${esc(b.titel)}: ${p} Prozent">
+    <span class="zlabel">${esc(b.titel)}</span><span class="zpct">${p} %</span>
+    <span class="zbar" style="--linie:${linie(b)}%"><i style="width:${p}%"></i><b class="zlinie" aria-hidden="true"></b></span>
+    <span class="zrest ${over ? 'ok' : ''}">${over ? 'bereit' : linie(b) - p <= 20 && !zuSpaet ? `noch ${linie(b) - p} %` : ''}</span></button>`;
+}
+function auftragZeile(b) {
+  const n = AUFTRAEGE.filter(auftragDone).length;
+  return b && AUFTRAEGE.length ? `<button class="aufzeile" type="button" data-act="auftraege"><span>✏️ ${esc(b.titel)}: <b>${n} von ${AUFTRAEGE.length} ✓</b></span><span aria-hidden="true">›</span></button>` : '';
+}
+function sichereKarten() { return collectedCards().filter(c => inFocus(c) && S.w[c.id].lv >= 3).length; }
+function zielSatz(z, d) {
+  if (examVorbei()) return `Geschafft! Die Schularbeit ist geschrieben. ${sichereKarten()} sichere Karten hast du dir dafür geholt.`;
+  if (d <= 0) return `Heute ist es so weit. Du bringst ${sichereKarten()} sichere Karten mit. Lies jede Angabe zweimal, fang mit dem Leichten an, kontrolliere am Schluss.`;
+  if (d === 1) return missionFertig() ? 'Morgen ist die Schularbeit. Was du geübt hast, festigt sich heute im Schlaf.' : 'Morgen ist die Schularbeit. Heute deine Mission, dann früh schlafen: Im Schlaf festigt sich, was du geübt hast.';
+  if (z.perfekt) return 'Alle Balken voll. Perfekt!';
+  if (z.bereit) return 'BEREIT! Alle Balken sind über der Ziellinie. Das hast du dir Tag für Tag geholt. Die Mission hält es frisch.';
+  const drunter = z.balken.filter(b => b.prozent < linie(b));
+  // Ein Balken kann nach einem Fehler kurz unter die Linie rutschen: Verdient bleibt verdient
+  if (warBereit()) return drunter.length === 1 ? `${drunter[0].titel}: knapp unter der Linie (${drunter[0].prozent} %). Deine nächste Runde holt das.` : 'Knapp unter der Linie. Deine nächste Runde holt das.';
+  if (drunter.length === 1) return `Noch 1 Balken: ${drunter[0].titel}, noch ${linie(drunter[0]) - drunter[0].prozent} %.`;
+  const neu = unseenWords().filter(inFocus).length + unseenGram().length;
+  if (neu && isDayStr(EXAM.neuBis) && today() <= EXAM.neuBis) return `Ziel: alle ${z.balken.length} Balken über die Ziellinie. Neue Karten gibt es bis ${dateLabel(EXAM.neuBis)}, danach wird gefestigt.`;
+  return `Ziel: alle ${z.balken.length} Balken über die Ziellinie.`;
+}
+function missionZeile(offen, html, act, id) {
+  const haken = `<span class="mhaken" role="img" aria-label="${offen ? 'offen' : 'erledigt'}">${offen ? '○' : '✓'}</span>`;
+  return offen
+    ? `<button class="mzeile" type="button" data-act="${act}"${id ? ` data-id="${esc(id)}"` : ''}>${haken}<span class="mtext">${html}</span></button>`
+    : `<div class="mzeile ok">${haken}<span class="mtext">${html}</span></div>`;
+}
+// Nach einer Pause: ein Satz über der Mission, bis heute geübt wurde. Nie ein Vorwurf, nie ein Berg.
+function wiederDa() {
+  if (geuebtHeute() || heuteFrei()) return '';
+  if (landgangTage().includes(addDays(today(), -1))) return 'Gestern war dein Landgang ⚓ Deine Serie läuft weiter, nachholen musst du nichts.';
+  return verpassteTage().length ? 'Da bist du wieder! Nachholen musst du nichts, heute geht es ganz normal weiter.' : '';
+}
+// Blick auf morgen, wenn die Mission geschafft ist. Am Vorabend der Schularbeit steht dazu schon der Satz ganz oben.
+function morgenHTML() {
+  const morgen = addDays(today(), 1);
+  if (morgen === EXAM.date) return '';
+  if (freieTage().includes(morgen)) return '<p class="mission-line">Morgen ist frei.</p>';
+  if (PROBE && PROBE.ab === morgen && !auftragDone(PROBE)) return `<p class="mission-line">Morgen: ${esc(PROBE.titel)}. Dafür keine Runde.</p>`;
+  // Dieselbe Rechnung wie morgen in missionDue(): Karten vom Zettel bis zur Grenze des Tages, dazu ein paar alte
+  const da = collectedCards().filter(c => effDue(c) <= morgen), grenze = tagesGrenze('wdh', morgen);
+  const n = Math.min(grenze === null ? reviewCap() : grenze, da.filter(inFocus).length)
+    + Math.min(OLD_PER_DAY, da.filter(c => !inFocus(c) && (!EXAM.hilft || helpsExam(c))).length);
+  return n ? `<p class="mission-line">Morgen ${n === 1 ? 'ist' : 'sind'} <b>${n}</b> ${n === 1 ? 'Karte' : 'Karten'} wieder geladen.</p>` : '';
+}
+// Am Tag der Schularbeit ab 13 Uhr: geschrieben ist geschrieben
+function examVorbei() { return today() === EXAM.date && new Date().getHours() >= 13; }
+const zugabe = () => SCHREIBEN ? '<button class="btn" type="button" data-act="hear">🕵️ Piraten-Detektiv</button>' : '';
+// Deine Mission heute: ① die Runde (alles Geladene und Neue), ② der Auftrag des Tages, wenn es einen gibt
+function tagesboxHTML(due, nn) {
+  const d = daysBetween(today(), EXAM.date);
+  const offenR = due.length + nn.v + nn.g > 0;
+  if (examVorbei()) return '<div class="tagesbox fertig" role="group" aria-label="Heute ist frei"><p class="mission-done">Heute ist frei ⚓</p></div>';
+  if (d <= 0) {
+    // Am Tag der Schularbeit nur überwiegend sichere Karten, nie die wackeligsten
+    return '<button class="btn go big start" type="button" data-act="warmup">🔥 Aufwärmen, wenn du magst</button><p class="fineprint center">3 Minuten reichen. Neues kommt heute nicht mehr.</p>';
+  }
+  if (heuteFrei()) {
+    return `<div class="tagesbox fertig" role="group" aria-label="Heute ist frei">
+      <p class="mission-done">${landgangTage().includes(today()) ? 'Landgang ⚓' : 'Heute ist frei ⚓'}</p>
+      <p class="fineprint center">${esc((EXAM.frei || {})[today()] || 'Genieß den Tag. Morgen geht es weiter, nachholen musst du nichts.')}</p>
+      ${offenR ? '<button class="link" type="button" data-act="start">Trotzdem eine Runde</button>' : ''}</div>`;
+  }
+  const A = auftragHeute();
+  const e = S.log[today()] || {};
+  const auf = A.dran || A.erledigt[A.erledigt.length - 1] || null;
+  const statt = stattRunde();   // Heute ist die Probe dran: Sie ersetzt die Runde
+  const zwei = !!auf && !statt;
+  const teile = [`<b>${zwei ? '① ' : ''}Runde</b>`];
+  if (offenR) {
+    if (due.length) teile.push(`${due.length} geladen`);
+    if (nn.v) teile.push(`${nn.v} ${nn.v === 1 ? 'neues Wort' : 'neue Wörter'}`);
+    if (nn.g) teile.push(`${nn.g}× Grammatik neu`);
+    teile.push(`ca. ${minutes(due.length, nn)} Min.`);
+  }
+  const zeilen = statt ? [] : [missionZeile(offenR, teile.join(' · '), 'start')];
+  if (auf) {
+    const kopf = `<b>${zwei ? '② ' : ''}${AUFTRAG_ICON[auf.art] || ''} ${esc(auf.titel)}</b>`;
+    zeilen.push(missionZeile(!!A.dran, A.dran ? `${kopf} · ca. ${auf.min} Min.` : kopf, 'auftrag', auf.id));
+  }
+  const fertig = (statt || !offenR) && !A.dran;
+  const freiwillig = statt && offenR ? '<button class="link" type="button" data-act="start">Die Runde ist heute freiwillig. Trotzdem eine spielen</button>' : '';
+  if (fertig) {
+    const getan = (e.a || 0) + (e.n || 0) > 0 || A.erledigt.length;
+    return `<div class="tagesbox fertig" role="group" aria-label="Deine Mission heute">
+      <p class="mission-done">${getan ? 'Mission geschafft ✓' : 'Für heute erledigt ✓'}</p>
+      <div class="mzeilen">${zeilen.join('')}</div>${freiwillig}</div>
+      ${d === 1 ? '<p class="mission-line">Für heute ist Schluss. Federpennal packen, Buch zu, früh schlafen.</p>' : statt ? morgenHTML() : `${morgenHTML()}
+      <p class="fineprint center">Noch Lust? Das ist Zugabe:</p>
+      <div class="two exam-btns">${zugabe()}<button class="btn" type="button" data-act="practiceHard">🃏 Freies Üben</button></div>`}`;
+  }
+  const knopf = offenR && !statt
+    ? '<button class="btn go big start" type="button" data-act="start">Start</button>'
+    : `<button class="btn go big start" type="button" data-act="auftrag" data-id="${esc(auf.id)}">Auftrag öffnen</button>`;
+  const klein = A.dran && A.dran.ab < today() && !A.dran.vor ? '② hat auf dich gewartet. Heute ist Platz dafür, mehr kommt nicht dazu.'
+    : !zwei ? '' : offenR && A.dran ? 'Sind beide ✓, ist deine Mission geschafft. Reihenfolge, wie du magst.'
+    : offenR ? 'Noch ①, dann ist deine Mission geschafft.' : 'Noch ②, dann ist deine Mission geschafft.';
+  return `<div class="tagesbox" role="group" aria-labelledby="tb-titel">
+    <div class="eyebrow" id="tb-titel">Deine Mission heute</div>
+    <div class="mzeilen">${zeilen.join('')}</div>
+    ${knopf}
+    ${klein ? `<p class="fineprint center">${klein}</p>` : ''}${freiwillig}
+  </div>`;
+}
+function zielHTML(due, nn) {
+  const d = daysBetween(today(), EXAM.date);
+  const z = zielStand();
+  if (z.bereit && !warBereit()) { S.ui.bereit = { id: EXAM.id, tag: today() }; save(); setTimeout(() => { if (screen === 'home') { confetti(); sfx('level'); } }, 250); }
+  const stempel = z.perfekt ? '<span class="stempel perfekt">PERFEKT</span>' : z.bereit || (warBereit() && nichtsMehrOffen()) ? '<span class="stempel">BEREIT</span>'
+    : warBereit() ? '<span class="stempel fast">FAST BEREIT</span>' : '';
+  // Zuerst, was heute zu tun ist (der Start-Knopf ist ohne Scrollen zu sehen), dann der Weg zum Ziel
+  const satz = `<p class="ziel-sub">${esc(zielSatz(z, d))}</p>`;
+  const gruss = d <= 0 ? '' : (!geuebtHeute() && (EXAM.gruss || {})[today()]) || wiederDa();
+  return `<div class="panel ziel" id="ziel">
+    <div class="exam-head">
+      <div><div class="eyebrow">${esc(EXAM.title)}</div><h2 class="exam-date">${esc(dateLabel(EXAM.date))}</h2></div>
+      <div class="countdown" aria-label="${d <= 0 ? 'heute' : d === 1 ? 'noch 1 Tag' : `noch ${d} Tage`}"><b>${d <= 0 ? '!' : d}</b><span>${d <= 0 ? 'heute' : d === 1 ? 'Tag' : 'Tage'}</span></div>
+    </div>
+    ${d <= 1 ? satz : ''}
+    ${gruss ? `<p class="wieder">${esc(gruss)}</p>` : ''}
+    ${tagesboxHTML(due, nn)}
+    <div class="ziel-zahlrow"><div class="ziel-zahl"><b>${z.prozent}</b><span>%</span></div><b class="ziel-wort">geschafft</b>${stempel}</div>
+    <div class="zrows">${z.balken.map(balkenHTML).join('')}${auftragZeile(z.auftraege)}</div>
+    ${d <= 1 ? '' : satz}
+    <div class="two exam-btns">
+      <button class="btn" type="button" data-act="writeHub">✍️ Schreiben</button>
+      <button class="btn" type="button" data-act="zettel">📋 Der Zettel</button>
+    </div>
+  </div>`;
+}
+
+// Auftrag ansehen und abhaken
+async function auftragSheet(id) {
+  const a = AUFTRAG[id];
+  if (!a) return;
+  if (a.auto && ACT[a.act]) return ACT[a.act]();
+  const done = auftragDone(a), t = today(), kommt = !done && a.ab > t;
+  const frueher = !done && !!a.vor && a.ab < t && !(a.nach && !((S.auftrag[a.nach] || '9') < a.ab));   // am geplanten Tag gemacht, aber nicht abgehakt?
+  const v = await sheet(`<div class="eyebrow">${AUFTRAG_ICON[a.art] || ''} Auftrag · ca. ${a.min} Min.</div><h2 class="sheet-title">${esc(a.titel)}</h2>
+    <ol class="schritte">${[].concat(a.was).map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+    ${done ? `<p class="fineprint">Erledigt am ${esc(dateLabel(S.auftrag[id]))}.</p>` : kommt ? `<p class="fineprint">Dran am ${esc(dateLabel(a.ab))}. Abhaken kannst du ihn an dem Tag.</p>` : ''}`,
+    done ? [{ label: 'Alles klar', value: null, cls: 'go' }, { label: 'Doch noch offen', value: 'auf' }]
+      : kommt ? [{ label: 'Alles klar', value: null, cls: 'go' }]
+      : [...(frueher ? [{ label: `Schon am ${dateLabel(a.ab).split(',')[0]} ✓`, value: 'frueher', cls: 'go' }] : []),
+        { label: frueher ? 'Heute gemacht ✓' : 'Erledigt ✓', value: 'ja', cls: frueher ? '' : 'go' }, { label: 'Später', value: null }]);
+  if (v === 'frueher') {
+    S.auftrag[id] = a.ab;
+    // Nur die Probe ersetzt die Runde. Bei allen anderen Aufträgen hat an dem Tag trotzdem die Runde gefehlt
+    if (a.statt) { tagNachtragen(a.ab); if (STATUS) STATUS.eintrag(S.log, a.ab).f = 1; }
+    save();
+    toast('Nachgetragen!');
+    sfx('ok'); haptic();
+    refreshScreen();
+    afterRound();
+  } else if (v === 'ja') {
+    const erst = !(id in S.auftrag);   // zählt einmal für die Serie, auch wenn der Haken weg- und wieder hinkommt
+    S.auftrag[id] = today();
+    if (erst || a.statt) markDay();
+    // Die Probe ersetzt die Runde: Der Tag ist geschafft, in der Plan-Karte und im Bericht für die Eltern
+    if (a.statt && stattRunde() && STATUS) STATUS.eintrag(S.log, today()).f = 1;
+    save();
+    const ganz = missionFertig();
+    toast(ganz ? 'Mission geschafft!' : 'Auftrag erledigt!');
+    sfx(ganz ? 'level' : 'ok'); haptic();
+    refreshScreen();
+    if (ganz) confetti();
+    afterRound();
+  } else if (v === 'auf') {
+    const tag = S.auftrag[id];
+    S.auftrag[id] = '';
+    if (a.statt && S.log[tag]) S.log[tag].f = 0;
+    save();
+    refreshScreen();
+  }
+}
+async function landgangSheet() {
+  if (!landgangFrei()) return;
+  const heute = !geuebtHeute() && !heuteFrei();
+  const v = await sheet(`<div class="eyebrow">⚓ Landgang</div><h2 class="sheet-title">Ein freier Tag, den du dir aussuchst</h2>
+    <p>Deine Serie läuft weiter, und nachholen musst du nichts.</p>
+    <p>${heute ? 'Nimm ihn heute oder heb ihn auf.' : 'Heb ihn auf für einen anderen Tag.'} Lässt du die App einmal einen Tag zu, ist das automatisch dein Landgang.</p>`,
+    heute ? [{ label: 'Aufheben', value: null, cls: 'go' }, { label: 'Heute nehmen', value: 'ja' }] : [{ label: 'Alles klar', value: null, cls: 'go' }]);
+  if (v !== 'ja') return;
+  landgangNehmen([today()]);
+  save();
+  home();
+  hqReport();
+}
+function refreshScreen() {
+  const y = scrollY;
+  if (screen === 'auftraege') auftraegeScreen(); else home();
+  scrollTo(0, y);
+}
+function auftraegeScreen() {
+  screen = 'auftraege';
+  stopFx();
+  const t = today();
+  const row = a => {
+    const done = auftragDone(a);
+    const [wd, dat] = dateLabel(a.ab).split(', ');
+    return `<button class="arow ${done ? 'done' : a.ab < t ? 'spaet' : a.ab === t ? 'heute' : ''}" type="button" data-act="auftrag" data-id="${esc(a.id)}">
+      <span class="mhaken" role="img" aria-label="${done ? 'erledigt' : 'offen'}">${done ? '✓' : '○'}</span>
+      <span class="xlabel">${AUFTRAG_ICON[a.art] || ''} ${esc(a.titel)}<small>${a.ab === t ? 'heute' : esc(wd.slice(0, 2) + ', ' + dat)} · ${auftragVerfallen(a) ? 'musst du nicht nachholen' : `ca. ${a.min} Min.`}</small></span></button>`;
+  };
+  const n = AUFTRAEGE.filter(auftragDone).length;
+  app.innerHTML = `<section class="screen">
+    ${topbar('Aufträge')}
+    <p class="lead">Das machst du neben der App: am Computer, laut oder auf Papier. <b>${n} von ${AUFTRAEGE.length}</b> geschafft.</p>
+    <div class="rlist">${AUFTRAEGE.map(row).join('')}</div>
+  </section>`;
+}
+
+// ---------- Der Zettel der Lehrerin: jeder Punkt mit seinem Stand ----------
 function partRow(p) {
   if (p.kind === 'tick') {
     const t = S.ticks[p.id] || [];
@@ -1288,30 +1708,26 @@ function partRow(p) {
     <span class="xface" aria-label="${Math.round(v * 100)} Prozent">${face(v)}</span>
   </button>`;
 }
-function examPanel() {
-  const d = daysBetween(today(), EXAM.date);
+function zettelScreen() {
+  screen = 'zettel';
+  stopFx();
   const areas = [];
   for (const p of EXAM.parts) {
+    if (p.kind === 'gram' && !TOPIC[p.topic]) continue;
     let a = areas.find(x => x.name === p.area);
     if (!a) areas.push(a = { name: p.area, parts: [] });
     a.parts.push(p);
   }
-  const total = examReadiness();
-  const last = S.write.exam;
-  return `<div class="panel exam">
-    <div class="exam-head">
-      <div><div class="eyebrow">${esc(EXAM.title)}</div><h2 class="exam-date">${esc(dateLabel(EXAM.date))}</h2></div>
-      <div class="countdown"><b>${Math.max(0, d)}</b><span>${d === 1 ? 'Tag' : 'Tage'}</span></div>
+  // Nur eine Generalprobe zu dieser Schularbeit zeigen, nicht die vom letzten Mal
+  const last = S.write.exam && (S.write.exam.id ? S.write.exam.id === EXAM.id : S.write.exam.date >= (EXAM.eingetragen || '9')) ? S.write.exam : null;
+  app.innerHTML = `<section class="screen">
+    ${topbar('Der Zettel')}
+    <p class="lead">Alles, was für die Schularbeit am ${esc(dateLabel(EXAM.date))} am Zettel steht. Tippe auf einen Punkt, um ihn zu üben. 🌱 wächst noch, 😃 sitzt.</p>
+    <div class="panel exam">${areas.map(a => `<h3 class="area">${esc(a.name)}</h3>${a.parts.map(partRow).join('')}`).join('')}
+      ${last ? `<p class="lastexam">Letzte Generalprobe: <b>${last.grade}</b> (${last.pct} %) am ${esc(dateLabel(last.date).split(', ')[1])}</p>` : ''}
     </div>
-    <div class="ready"><div class="xpbar"><i style="width:${Math.round(total * 100)}%"></i></div><span>${Math.round(total * 100)} % bereit</span></div>
-    ${areas.map(a => `<h3 class="area">${esc(a.name)}</h3>${a.parts.map(partRow).join('')}`).join('')}
-    ${last ? `<p class="lastexam">Letzte Generalprobe: <b>${last.grade}</b> (${last.pct} %) am ${esc(dateLabel(last.date).split(', ')[1])}</p>` : ''}
-    <div class="two exam-btns">
-      ${d <= 0 ? `<button class="btn go" type="button" data-act="warmup">🔥 Aufwärmen</button>` : `<button class="btn go" type="button" data-act="examGo">📝 Generalprobe</button>`}
-      <button class="btn" type="button" data-act="writeHub">✍️ Schreiben</button>
-    </div>
-    <p class="fineprint">${esc(planTip(d))}</p>
-  </div>`;
+    <button class="btn go big" type="button" data-act="examGo">📝 Generalprobe in der App</button>
+  </section>`;
 }
 
 function handHTML(due, quota) {
@@ -1385,6 +1801,7 @@ function cards(filter = 'all') {
   <section class="screen cards">
     ${topbar('Karten')}
     <div class="chips">${chip('all', 'Alle')}${chip('due', '⚡ Geladen')}${chip('hard', 'Schwierig')}${unitChips}${levelChip}</div>
+    ${unitSel && list.some(w => S.w[w.id]) ? `<button class="btn big" type="button" data-act="practiceUnit" data-u="${esc(unitSel)}">🃏 10 Wörter daraus üben</button>` : ''}
     ${body}
   </section>`;
 }
@@ -1442,10 +1859,11 @@ function testSetup(sel) {
   app.innerHTML = `<section class="screen">${topbar('Probetest')}${unitChips}${body}</section>`;
 }
 
+// Schlüssel wie auf der Probe auf Papier (Annahme: 87,5 / 75 / 62,5 / 50 %)
 function gradeOf(pct) {
-  if (pct >= 90) return [1, 'Sehr gut'];
-  if (pct >= 80) return [2, 'Gut'];
-  if (pct >= 65) return [3, 'Befriedigend'];
+  if (pct >= 87.5) return [1, 'Sehr gut'];
+  if (pct >= 75) return [2, 'Gut'];
+  if (pct >= 62.5) return [3, 'Befriedigend'];
   if (pct >= 50) return [4, 'Genügend'];
   return [5, 'Nicht genügend'];
 }
@@ -1482,13 +1900,10 @@ function testResult(s) {
 let lastMisses = [];
 
 // ---------- Generalprobe ----------
-const SEC_LABEL = {
-  v: 'Vokabeln', plural: 'Plural', tobe: 'to be', therebe: 'there is / there are', prep: 'Präpositionen',
-  questions: 'Fragen', imper: 'Befehlsformen', write: 'Schreiben'
-};
+const SEC_LABEL = { v: 'Vokabeln', ...Object.fromEntries(TOPICS.map(t => [t.id, t.title])), write: 'Schreiben' };
 async function examGo() {
   const v = await sheet(`<h2 class="sheet-title">Generalprobe</h2>
-    <p>Wie eine echte Schularbeit: Vokabeln, alle Grammatik-Themen und zwei Sätze zu einem Bild. Keine Tipps, die Note gibt’s am Ende.</p>
+    <p>Wie eine kleine Schularbeit: Vokabeln, alle Grammatik-Themen und ${((EXAM && EXAM.probe && EXAM.probe.write) || ['', '']).length} Sätze zum Schreiben. Keine Tipps, die Note gibt’s am Ende.</p>
     <p class="fineprint">ca. 15 Minuten · am besten in Ruhe, ohne Ablenkung</p>`,
     [{ label: 'Los geht’s', value: 'go', cls: 'go' }, { label: 'Später', value: null }]);
   if (v === 'go') startSession('exam', buildExam());
@@ -1502,7 +1917,7 @@ function examResult(s) {
   const pts = secs.reduce((a, x) => a + x.pts, 0), max = secs.reduce((a, x) => a + x.max, 0);
   const pct = max ? pts / max * 100 : 0;
   const [g, gname] = gradeOf(pct);
-  S.write.exam = { date: today(), pct: Math.round(pct), grade: g };
+  S.write.exam = { id: EXAM ? EXAM.id : '', date: today(), pct: Math.round(pct), grade: g };
   save();
   const misses = s.results.filter(r => r.pts < (r.max || 1));
   lastMisses = misses.filter(r => BY_ID[r.id]).map(r => r.id);
@@ -1510,7 +1925,7 @@ function examResult(s) {
   const rowFor = r => {
     if (r.sec === 'write') {
       const cls = r.pts === 2 ? 'good' : r.pts ? 'almost' : 'bad';
-      return `<div class="rrow ${cls}"><span class="rmark">${r.pts}/2</span><span class="rde">Satz zum Bild</span><span class="ren">${esc(r.model)}<small>${r.input ? 'du: ' + esc(r.input) : 'leer gelassen'}</small></span></div>`;
+      return `<div class="rrow ${cls}"><span class="rmark">${r.pts}/2</span><span class="rde">${esc(r.title || 'Satz zum Bild')}</span><span class="ren">${esc(r.model)}<small>${r.input ? 'du: ' + esc(r.input) : 'leer gelassen'}</small></span></div>`;
     }
     const c = BY_ID[r.id];
     const mark = r.pts === 1 ? '✓' : r.pts > 0 ? '½' : '✗';
@@ -1535,27 +1950,33 @@ function examResult(s) {
 }
 // Aufwärmen am Tag der Schularbeit: vor allem sichere Karten, ein paar wackelige
 function buildWarmup() {
-  const got = collectedCards();
-  const strong = shuffle(got.filter(c => S.w[c.id].lv >= 3)).slice(0, 8);
-  const weak = shuffle(got.filter(c => S.w[c.id].lv < 3)).slice(0, 4);
-  return buildPractice(shuffle([...strong, ...weak]).map(c => c.id));
+  // Kurz vor der Schularbeit: Karten vom Zettel, fast nur sichere. Wackelige würden jetzt nur verunsichern
+  const got = collectedCards().filter(c => !examActive() || inFocus(c));
+  const strong = shuffle(got.filter(c => S.w[c.id].lv >= 3)).slice(0, 10);
+  const fast = shuffle(got.filter(c => S.w[c.id].lv === 2)).slice(0, 12 - strong.length);
+  return buildPractice(shuffle([...strong, ...fast]).map(c => c.id));
 }
 
 // ---------- Grammatik-Regeln ----------
-const BOOK_ORDER = ['plural', 'questions', 'imper', 'tobe', 'therebe', 'prep'];
+const BOOK_ORDER = [...new Set(['plural', 'questions', 'imper', 'tobe', 'therebe', 'prep', ...TOPICS.map(t => t.id)])].filter(id => TOPIC[id]);
 function rulesScreen() {
   screen = 'rules';
   stopFx();
-  app.innerHTML = `<section class="screen rules-screen">
-    ${topbar('Grammatik')}
-    <p class="lead">Alle Regeln für die Schularbeit – zum Nachlesen und gezielt Üben.</p>
-    <div class="rlist">${BOOK_ORDER.filter(id => TOPIC[id]).map(id => {
-      const tp = TOPIC[id];
-      const v = avg(tp.items.filter(i => !i.bonus).map(cardScore));
-      return `<button class="xrow big" type="button" data-act="topic" data-t="${id}">
+  const row = id => {
+    const tp = TOPIC[id];
+    const v = cardsScore(gramOf(id));
+    return `<button class="xrow big" type="button" data-act="topic" data-t="${id}">
         <span class="xlabel">${esc(tp.title)}<small>${esc(tp.sub)} · ${esc(tp.page)}</small></span>
         <span class="xbar"><i style="width:${Math.round(v * 100)}%"></i></span><span class="xface">${face(v)}</span></button>`;
-    }).join('')}</div>
+  };
+  const dran = examActive() ? [...EXAM_TOPICS] : [];
+  const rest = BOOK_ORDER.filter(id => !dran.includes(id));
+  app.innerHTML = `<section class="screen rules-screen">
+    ${topbar('Grammatik')}
+    ${dran.length ? `<p class="lead">Diese Regeln kommen zur Schularbeit. Zum Nachlesen und gezielt Üben.</p>
+    <div class="rlist">${dran.map(row).join('')}</div>
+    ${rest.length ? '<h2 class="sub">Von früher</h2>' : ''}` : '<p class="lead">Alle Regeln zum Nachlesen und gezielt Üben.</p>'}
+    <div class="rlist">${rest.map(row).join('')}</div>
   </section>`;
 }
 function topicScreen(tid) {
@@ -1578,27 +1999,41 @@ function topicScreen(tid) {
 }
 
 // ---------- Schreiben ----------
+// Welche Arten zur Schularbeit gehören, steht in exam.js (Teile mit kind: 'write'); der Rest steht unter „Von früher“
 function writeHub() {
   screen = 'write';
   stopFx();
-  const w = S.write;
-  const cs = (w.case && w.case.done) || 0, sc = (w.scene && w.scene.done) || 0, me = w.me || {};
-  const card = (act, title, ref, desc, status, v) => `<div class="panel wcard">
+  const w = S.write, me = w.me || {};
+  const card = (act, id, title, ref, desc, status, v) => `<div class="panel wcard">
     <div class="wtop"><div><div class="eyebrow">${esc(ref)}</div><h2>${esc(title)}</h2></div><span class="facebig">${face(v)}</span></div>
     <p>${esc(desc)}</p><p class="fineprint">${esc(status)}</p>
-    <button class="btn go big" type="button" data-act="${act}">Los</button></div>`;
+    <button class="btn go big" type="button" data-act="${act}"${id ? ` data-id="${id}"` : ''}>Los</button></div>`;
+  const art = id => id === 'me'
+    ? card('writeMe', '', 'Mein Text: ich & mein Klassenzimmer', 'S.B. S. 15 · Übung 18', 'Wie Mikes Text: wer du bist, wie dein Klassenzimmer aussieht und deine Schulsachen.', me.ok ? 'Fertig ✓ – du kannst ihn jederzeit verbessern.' : me.text ? 'Angefangen – prüf ihn noch.' : 'Noch nicht geschrieben', writeProgress('me'))
+    : card('write', id, WRITE[id].title, WRITE[id].ref, WRITE[id].desc, `${Math.min((w[id] || {}).done || 0, WRITE_GOAL[id])} von ${WRITE_GOAL[id]} ohne Hilfe perfekt`, writeProgress(id));
+  const dran = examActive() ? [...new Set(EXAM.parts.filter(p => p.kind === 'write' && (p.task === 'me' || WRITE[p.task])).map(p => p.task))] : [];
+  const rest = ['person', 'week', 'scene', 'case', 'me'].filter(id => (id === 'me' || WRITE[id]) && !dran.includes(id));
+  const detektiv = SCHREIBEN ? `<div class="panel wcard"><div class="wtop"><div><div class="eyebrow">Hören und Lesen</div><h2>Piraten-Detektiv</h2></div><span class="facebig">🕵️</span></div>
+    <p>Hör zu und finde den richtigen Piraten. Oder lies und entscheide: true or false?</p>
+    <div class="two"><button class="btn go" type="button" data-act="hear">🔊 Hören</button><button class="btn go" type="button" data-act="read">📖 Lesen</button></div></div>` : '';
   app.innerHTML = `<section class="screen writehub">
     ${topbar('Schreiben')}
-    <p class="lead">Wie in der Schularbeit: ganze Sätze mit <b>there is / there are</b>, Farben und Präpositionen. Die App prüft jeden Satz.</p>
-    ${card('writeCase', 'Was ist in meinem Federpennal?', 'S.B. S. 20 · Übung 12 A', 'Schau ins Federpennal und schreib, was drin ist – mit Anzahl und Farbe.', `${cs} von 3 perfekt geschafft`, Math.min(1, cs / 3))}
-    ${card('writeScene', 'Bild beschreiben', 'S.B. S. 20 · Übung 12 B', 'Wo liegt das markierte Ding, und welche Farbe hat es? Ein Satz pro Ding.', `${sc} von 8 Sätzen perfekt`, Math.min(1, sc / 8))}
-    ${card('writeMe', 'Mein Text: ich & mein Klassenzimmer', 'S.B. S. 15 · Übung 18', 'Wie Mikes Text: wer du bist, wie dein Klassenzimmer aussieht und deine Schulsachen.', me.ok ? 'Fertig ✓ – du kannst ihn jederzeit verbessern.' : me.text ? 'Angefangen – prüf ihn noch.' : 'Noch nicht geschrieben', me.ok ? 1 : me.text ? 0.4 : 0)}
+    <p class="lead">${dran.length ? 'Das kommt bei der Schularbeit. ' : ''}Die App prüft jeden Satz. Passt etwas nicht, besserst du es selbst aus.</p>
+    ${(dran.length ? dran : rest).map(art).join('')}
+    ${detektiv}
+    ${dran.length && rest.length ? `<h2 class="sub">Von früher</h2>${rest.map(art).join('')}` : ''}
   </section>`;
 }
-function startWriteCase() { startSession('write', [{ id: 'w', type: 'wcase', items: makeCase() }, { id: 'w', type: 'wcase', items: makeCase() }]); }
-function startWriteScene() {
-  const room = makeRoom(4);
-  startSession('write', [0, 1, 2, 3].map(i => ({ id: 'w', type: 'wscene', room, target: i })));
+const WRITE_ROUND = { person: 5, week: 4, scene: 4, case: 2 };
+function startWrite(id) {
+  if (!WRITE[id]) return writeHub();
+  startSession('write', WRITE[id].make(WRITE_ROUND[id] || 4).map(x => ({ ...x, id: 'w', type: 'write', w: id })));
+}
+function startDetektiv(art) {
+  if (!SCHREIBEN) return;
+  const p = SCHREIBEN.person.neu(), q = SCHREIBEN.person.neu();
+  startSession('write', Array.from({ length: art === 'hear' ? 5 : 8 }, (_, i) => art === 'hear'
+    ? { id: 'w', type: 'whear', a: SCHREIBEN.hoeren() } : { id: 'w', type: 'wread', a: SCHREIBEN.lesen(i < 4 ? p : q) }));
 }
 
 const ME_STARTERS = ["I'm …", "I'm … years old.", "I'm in class …", 'In my classroom, the floor is …', 'The desks and the chairs are …', 'The door is …', 'The board is …', 'My pencil case is …', '… is my favourite colour.'];
@@ -1797,7 +2232,7 @@ function about() {
     <div class="panel prose">
       <h2>Kurz gesagt</h2>
       <ul>
-        <li><b>Jeden Tag eine Mission</b>, meistens 5–10 Minuten.</li>
+        <li><b>Jeden Tag eine Mission</b>, meistens 5–10 Minuten, vor einer Schularbeit etwas mehr.</li>
         <li><b>Eine Karte steigt höchstens eine Stufe pro Tag</b> – und nur, wenn sie geladen ist. Viel auf einmal pauken bringt deshalb nichts, regelmäßig üben schon.</li>
         <li><b>Fehler sind okay.</b> Die Karte fällt zwei Stufen zurück und kommt morgen wieder. Genau so lernt dein Kopf am meisten.</li>
       </ul>
@@ -1814,14 +2249,17 @@ function about() {
       <p><b>Plan-Karte.</b> Auf der Startseite steht, ob ${kid} für den nächsten Test im Plan ist: dieselbe Ampel, die die Eltern in Legends HQ sehen, für ${kid} in eigenen Worten und ohne Rot. Mit Verbindungs-Code (Einstellungen → Eltern-Verbindung) meldet die App einen kurzen Lagebericht ohne Namen (Zahlen und die wackeligsten Wörter); die Sicherung des ganzen Fortschritts ist verschlüsselt.</p>
       <p><b>Neue Units.</b> Die neueste Unit hat Vorrang: Ihre Wörter kommen zuerst, und das Testdatum gilt für sie. Ältere Units laufen im Hintergrund weiter. Ihre Karten kommen in immer längeren Abständen wieder, höchstens ${OLD_PER_DAY} pro Tag, damit nichts vergessen wird und die Runde trotzdem kurz bleibt.</p>
     </div>
-    ${EXAM ? `<div class="panel prose">
+    ${examActive() ? `<div class="panel prose">
       <h2>Schularbeits-Modus (bis ${esc(dateLabel(EXAM.date))})</h2>
-      <p><b>Alles vom Zettel der Lehrerin.</b> Vokabeln von Unit 1 und 2, die sechs Grammatik-Themen aus dem Student’s Book und die beiden Schreibaufgaben. Listening und Reading macht ${kid} in digi4school und hakt es auf der Startseite ab.</p>
+      <p><b>Alles vom Zettel der Lehrerin.</b> Vokabeln von ${EXAM.units.map(u => esc(unitTitle(u))).join(' und ')}, die Grammatik (${[...EXAM_TOPICS].map(id => esc(TOPIC[id].title)).join(', ')}) und das Schreiben. Was nicht am Handy geht, steht als Auftrag in der Mission: digi4school, laut lesen und Blätter auf Papier.</p>
       <p><b>Erst abfragen, dann lernen.</b> Neue Wörter fragt die App zuerst ab. Kann ${kid} ein Wort schon, startet die Karte gleich weiter oben; nur Unbekanntes wird ausführlich gelernt. Das spart viel Zeit.</p>
       <p><b>Grammatik wie Vokabeln.</b> Jedes Thema beginnt mit der Regel aus dem Buch, danach kommen kurze Übungskarten im selben Karteikasten: zuerst auswählen, später selbst schreiben. Die Themen sind gemischt, damit ${kid} lernt, welche Regel wann gilt.</p>
-      <p><b>Zeitplan.</b> Alle neuen Karten sind bis ${esc(dateLabel(addDays(EXAM.date, -3)))} verteilt. Danach wird nur noch wiederholt. Was nicht schon kurz vorher sicher gewusst wurde, kommt in den letzten drei Tagen noch einmal, Wackeliges am Tag davor. Höchstens ${REVIEW_CAP} Wiederholungen pro Tag, am Tag der Schularbeit nur eine kurze Aufwärmrunde.</p>
-      <p><b>Schreiben mit Prüfung.</b> Bei den Bild- und Federpennal-Aufgaben prüft die App jeden Satz: Ding, Farbe, Ort, is/are, there is/are und a/an. Der eigene Text wird mit einer Checkliste geprüft. Am besten trotzdem einmal gemeinsam durchlesen.</p>
-      <p><b>Generalprobe.</b> Eine Probe-Schularbeit mit allen Teilen und ungefährer Note. Ideal 2–3 Tage vor der Schularbeit, Fehler kommen danach öfter dran.</p>
+      <p><b>Zeitplan.</b> Neue Karten gibt es bis ${esc(dateLabel(addDays(EXAM.date, -examLead() - 1)))}. Danach wird nur noch wiederholt, Wackeliges zuerst. An den meisten Tagen kommen höchstens ${(EXAM && EXAM.wdhMax) || REVIEW_CAP} Wiederholungen, am Tag der Schularbeit nur eine kurze Aufwärmrunde, wenn ${kid} mag.</p>
+      ${PROBE ? `<p><b>Probe-Schularbeit.</b> Am ${esc(dateLabel(PROBE.ab))} ersetzt die Probe auf Papier die Runde. Danach wird verbessert und genau das geübt, was gewackelt hat. Was vor der Probe offen blieb, verfällt.</p>` : ''}
+      ${EXAM.landgang || EXAM.frei ? `<p><b>Freie Tage.</b> ${EXAM.frei ? `Geplant frei: ${Object.keys(EXAM.frei).map(x => esc(dateLabel(x))).join(', ')}. ` : ''}${EXAM.landgang ? `Dazu darf sich ${kid} ${EXAM.landgang === 1 ? 'einen Tag' : EXAM.landgang + ' Tage'} selbst aussuchen (⚓ Landgang). ` : ''}Die Serie läuft weiter, nachgeholt wird nichts: Die App verteilt den Rest auf die nächsten Tage.</p>` : ''}
+      <p><b>Balken und Ziellinie.</b> Ein Balken zählt, wie viele Karten nach Pausen von mindestens zwei Tagen noch gewusst wurden (Stufe 3). Sind alle Balken über der Ziellinie (${ZIELLINIE} %), heißt es BEREIT. Die Aufträge zählen dafür nicht, sie stehen als eigene Zeile darunter. 100 % braucht es dafür nicht.</p>
+      <p><b>Schreiben mit Prüfung.</b> Die App prüft einzelne Sätze: Person, has got oder hasn’t got, Farbe, a/an, Wochentag, Großschreibung und Punkt. Passt etwas nicht, bessert ${kid} den Satz zuerst selbst aus. Ganze Texte gehören auf Papier und vor menschliche Augen.</p>
+      <p><b>Generalprobe.</b> Eine Probe am Handy mit allen Teilen und ungefährer Note, unter „Der Zettel“. Freiwillig, einmal genügt, am besten 3–4 Tage vorher und nie am letzten Abend. Fehler kommen danach öfter dran.</p>
     </div>` : ''}
   </section>`;
 }
@@ -1832,16 +2270,24 @@ function summary(s, extra) {
   $('#toast').classList.remove('show');
   const L = levelInfo(S.stats.xp);
   const streak = S.stats.streak;
-  const title = s.mode === 'mission' ? 'Mission geschafft!' : 'Runde geschafft!';
+  // Ist ② noch offen, ist erst die halbe Mission geschafft: das sagen, und das Konfetti für den Schluss aufheben
+  const exam = s.mode === 'mission' && examActive();
+  const freiwillig = exam && (heuteFrei() || stattRunde());
+  const halb = exam && !freiwillig && !!auftragHeute().dran;
+  const title = s.mode !== 'mission' || freiwillig ? 'Runde geschafft!' : halb ? 'Etappe 1 von 2 geschafft!' : 'Mission geschafft!';
+  const ziel = exam ? zielStand().prozent : 0;
+  // Höchstens 12 Karten zeigen, die höchsten Stufen zuerst: Sonst liegt der Knopf nach einer großen Runde weit unten
   const parade = (items, label) => items.length ? `
     <h2 class="sub">${label}</h2>
-    <div class="parade">${items.map((it, i) => {
+    <div class="parade">${items.slice().sort((a, b) => b.lv - a.lv).slice(0, 12).map((it, i) => {
       const c = BY_ID[it.id];
       const label = c.kind === 'g' ? (c.form === 'order' ? c.order : c.main) : c.en;
       const tag = c.kind === 'g' && it.tag === 'Neu' ? esc(TOPIC[c.topic].title) : it.tag;
       return `<div class="pcard ${c.kind === 'g' ? 'gram' : ''}" style="--tier:var(--t${it.lv});--d:${i * 70}ms">
         <span class="mband ${it.lv === 6 ? 'holo' : ''}">${tag}</span><b>${esc(label)}</b></div>`;
-    }).join('')}</div>` : '';
+    }).join('')}</div>${items.length > 12 ? `<p class="mehr">und ${items.length - 12} weitere</p>` : ''}` : '';
+  const karten = parade(s.ups.map(u => ({ id: u.id, lv: u.to, tag: u.to === 6 ? '👑 Legendär' : `▲ Stufe ${u.to}` })), 'Level-ups')
+    + parade(s.collected.map(id => ({ id, lv: S.w[id] ? S.w[id].lv : 1, tag: 'Neu' })), 'Neu gesammelt');
   app.innerHTML = `
   <section class="screen summary">
     <h1 class="outline hero center">${title}</h1>
@@ -1853,17 +2299,40 @@ function summary(s, extra) {
         ? `<div class="stat"><b>${s.collected.length}</b><span>Neue Karten</span></div>`
         : `<div class="stat"><b>${s.ups.length}</b><span>Level-ups</span></div>`}
     </div>
-    ${parade(s.ups.map(u => ({ id: u.id, lv: u.to, tag: u.to === 6 ? '👑 Legendär' : `▲ Stufe ${u.to}` })), 'Level-ups')}
-    ${parade(s.collected.map(id => ({ id, lv: S.w[id] ? S.w[id].lv : 1, tag: 'Neu' })), 'Neu gesammelt')}
-    <div class="panel lvlbox">
+    ${exam ? '' : karten}
+    ${exam ? `<div class="panel lvlbox">
+      <div class="lvlrow"><b>${s.zielVor < ziel ? `${s.zielVor} % → ${ziel} %` : `${ziel} %`}</b><span>geschafft</span></div>
+      <div class="xpbar"><i style="width:${ziel}%"></i></div>
+      <small>Level ${L.lvl} · ${L.title}${L.lvl > s.lvlBefore ? ' · Level up!' : ''}</small>
+    </div>` : `<div class="panel lvlbox">
       <div class="lvlrow"><b>Level ${L.lvl}</b><span>${L.title}</span>${L.lvl > s.lvlBefore ? '<em>Level up!</em>' : ''}</div>
       <div class="xpbar"><i style="width:${Math.round(L.into / L.need * 100)}%"></i></div>
       <small>noch ${L.need - L.into} XP bis Level ${L.lvl + 1}</small>
-    </div>
-    <button class="btn go big" type="button" data-act="home">Fertig</button>
+    </div>`}
+    ${textHTML(s)}
+    ${nextStepHTML(s)}
+    ${exam ? karten : ''}
   </section>`;
-  confetti();
-  sfx('level');
+  if (!halb) confetti();
+  sfx(halb ? 'ok' : 'level');
+}
+// Nach einer Schreib-Runde: Aus den einzelnen Sätzen wird ein Text, wie ihn die Schularbeit verlangt
+function textHTML(s) {
+  const x = (s.text || []).filter(t => t.w === 'person' || t.w === 'week');
+  if (x.length < 3) return '';
+  const text = [...new Set(x.map(t => t.anfang).filter(Boolean)), ...x.map(t => t.satz)].join(' ');
+  const n = text.split(/\s+/).length;
+  return `<div class="panel"><div class="eyebrow">Dein Text · ${n} Wörter</div>
+    <div class="pair"><p class="model mike">${esc(text)}</p>${sayBtnText(text)}</div>
+    <p class="fineprint">${x[0].w === 'person' ? 'Im Buch (S. 27) sind es 40 bis 50 Wörter in einem Stück.' : 'Im Buch (S. 36) schreibst du so über deine eigene Woche.'} Schaffst du das auch auf Papier, ohne hinzuschauen?</p></div>`;
+}
+// Nach der Runde gleich zum Auftrag des Tages, wenn der noch offen ist
+function nextStepHTML(s) {
+  const a = s.mode === 'mission' && examActive() ? auftragHeute().dran : null;
+  if (!a || a.statt) return '<button class="btn go big" type="button" data-act="home">Fertig</button>';
+  return `<button class="btn go big" type="button" data-act="auftragDanach" data-id="${esc(a.id)}">Weiter zu ②</button>
+    <p class="fineprint center">② ${AUFTRAG_ICON[a.art] || ''} ${esc(a.titel)} · ca. ${a.min} Min.</p>
+    <button class="btn big" type="button" data-act="home">Pause</button>`;
 }
 
 // ================================================================
@@ -1878,7 +2347,7 @@ function startSession(mode, queue) {
   SES = {
     mode, queue, total: queue.length, cur: null, phase: '', done: 0,
     xp: 0, combo: 0, first: 0, right: 0, ups: [], collected: [], known: 0, scored: new Set(),
-    results: [], hintUsed: false, emptyOnce: false, how: '', tiles: null, lvlBefore: levelInfo(S.stats.xp).lvl
+    results: [], hintUsed: false, emptyOnce: false, how: '', tiles: null, lvlBefore: levelInfo(S.stats.xp).lvl, zielVor: examActive() ? zielStand().prozent : 0
   };
   sessionShell();
   next();
@@ -1969,7 +2438,8 @@ function showTask() {
   E.main.textContent = quiet ? 'Weiter' : 'Prüfen';
   E.wrap.scrollTop = 0;
   if (t.type === 'grule') return showRule(t);
-  if (t.type === 'wscene' || t.type === 'wcase' || t.type === 'wtest') return showWrite(t);
+  if (t.type === 'write' || t.type === 'wtest') return showWrite(t);
+  if (t.type === 'whear' || t.type === 'wread') return showDetektiv(t);
   const c = BY_ID[t.id];
   if (c.kind === 'g') return showGram(t, c);
   showWord(t, c);
@@ -2128,19 +2598,74 @@ function checkTiles() {
 }
 
 // ---------- Schreiben ----------
-function roomSVG(t) { return Scene.room(t.room.map((it, i) => ({ ...it, mark: i === t.target }))); }
+// Jede Art steht einmal hier: Runde, Generalprobe und Schreib-Seite nutzen dieselbe Liste.
+//   make(n)  n Aufgaben für eine Runde      pic, task, placeholder, help  was zu sehen ist
+//   check    { ok, bad, form?, tips, score } models  richtige Sätze, der erste wird vorgelesen
+const SCHREIBEN = window.Schreiben || null;
+const WRITE = {
+  scene: {
+    title: 'Bild beschreiben', satz: 'Satz zum Bild', ref: 'S.B. S. 20 · Üb. 12 B', lines: 2,
+    desc: 'Wo liegt das markierte Ding, und welche Farbe hat es? Ein Satz pro Ding.',
+    make: n => { const room = makeRoom(4); return Array.from({ length: Math.min(n, room.length) }, (_, i) => ({ room, target: i })); },
+    pic: t => Scene.room(t.room.map((it, i) => ({ ...it, mark: i === t.target }))),
+    task: () => 'Wo ist das markierte Ding, und welche Farbe hat es? Schreib einen ganzen Satz.',
+    placeholder: 'There is a …  /  The … is …',
+    help: () => 'There is a <i>Farbe Ding</i> on / under / next to the <i>desk / chair</i>.<br>There are <i>two Farbe Dinge</i> …',
+    check: (val, t) => checkRoomSentence(val, roomFacts(t.room[t.target])),
+    models: t => modelRoom(roomFacts(t.room[t.target]))
+  },
+  case: {
+    title: 'Was ist in meinem Federpennal?', satz: 'Federpennal', ref: 'S.B. S. 20 · Üb. 12 A', lines: 3,
+    desc: 'Schau ins Federpennal und schreib, was drin ist – mit Anzahl und Farbe.',
+    make: n => Array.from({ length: n }, () => ({ items: makeCase() })),
+    pic: t => Scene.pencilCase(t.items),
+    task: () => 'Was ist in diesem Federpennal? Schreib alles auf – mit Anzahl und Farbe.',
+    placeholder: 'In my pencil case there is …',
+    help: () => 'In my pencil case there is a <i>Farbe Ding</i>,<br>there are <i>two Farbe Dinge</i> and …',
+    check: (val, t) => checkCaseText(val, t.items),
+    models: t => [modelCase(t.items)]
+  }
+};
+if (SCHREIBEN) {
+  WRITE.person = {
+    title: 'Eine Person beschreiben', satz: 'Satz zur Person', ref: 'S.B. S. 27 · Üb. 13', lines: 2,
+    desc: 'Schau dir den Piraten an: Wie sieht er aus, was hat er, was hat er nicht? Ein Satz pro Merkmal, am Ende hast du einen Text.',
+    make: n => SCHREIBEN.person.make(n),
+    pic: t => Scene.person(t.who, t.f, SCHREIBEN.person.hat(t)),
+    task: t => `Das ${t.who.length > 1 ? 'sind' : 'ist'} ${SCHREIBEN.person.wer(t)}. ${SCHREIBEN.person.hat(t) ? 'Schreib einen Satz über das, was im Kreis ist.' : `Das im Kreis ${t.who.length > 1 ? 'haben sie' : t.who[0].pron === 'he' ? 'hat er' : 'hat sie'} nicht. Schreib einen Satz.`}`,
+    // Mit offener Tastatur ist nur das Bild zu sehen, die Angabe liegt darunter: Deshalb steht sie kurz auch im Feld
+    placeholder: t => SCHREIBEN.person.hat(t) ? 'Ein Satz über das im Kreis …' : `Das im Kreis ${t.who.length > 1 ? 'haben sie' : t.who[0].pron === 'he' ? 'hat er' : 'hat sie'} nicht …`,
+    help: t => SCHREIBEN.person.hilfe(t),
+    check: (val, t) => SCHREIBEN.person.check(val, t, lexicon()),
+    models: t => SCHREIBEN.person.saetze(t),
+    anfang: t => t.who.length > 1 ? `This is ${t.who[0].name} and this is ${t.who[1].name}.` : `This is ${t.who[0].name}.`
+  };
+  WRITE.week = {
+    title: 'Meine Woche', satz: 'Sätze zur Woche', ref: 'S.B. S. 36 · Üb. 15', lines: 3,
+    desc: 'Tag, Tageszeit, was du machst und wie du dich fühlst: On Monday evening I play football. I am hot.',
+    make: n => SCHREIBEN.woche.make(n),
+    pic: t => wocheHTML(SCHREIBEN.woche.teile(t)),
+    task: () => 'Schreib zwei Sätze: wann du was machst und wie du dich dabei fühlst.',
+    placeholder: 'On …',
+    help: () => SCHREIBEN.woche.hilfe(),
+    check: (val, t) => SCHREIBEN.woche.check(val, t, lexicon()),
+    models: t => SCHREIBEN.woche.saetze(t)
+  };
+}
+// Karte für „Meine Woche“: Kalenderblatt, Tageszeit, Tätigkeit, Gefühl – deutsch, die englischen Wörter kommen vom Kind
+function wocheHTML(x) {
+  // Weiche Trennstellen: Die vier Felder sind am iPhone schmal
+  const trenn = txt => esc(txt).replace(/Nachmittag/, 'Nach\u00ADmittag').replace(/Donnerstag/, 'Donners\u00ADtag').replace(/gelangweilt/, 'gelang\u00ADweilt').replace(/aufgeregt/, 'auf\u00ADgeregt');
+  const feld = (icon, txt, cls = '') => `<div class="wfeld ${cls}"><span aria-hidden="true">${icon}</span><b>${trenn(txt)}</b></div>`;
+  return `<div class="woche">${feld('📅', x.tag, 'tag')}${feld(x.zeitIcon, x.zeit)}${feld(x.tunIcon, x.tun)}${feld(x.gefIcon, x.gef)}</div>`;
+}
 function showWrite(t) {
-  const test = t.type === 'wtest';
-  const isCase = t.type === 'wcase';
-  const pic = isCase ? Scene.pencilCase(t.items) : roomSVG(t);
-  const task = isCase
-    ? 'Was ist in diesem Federpennal? Schreib alles auf – mit Anzahl und Farbe.'
-    : 'Wo ist das markierte Ding, und welche Farbe hat es? Schreib einen ganzen Satz.';
-  E.area.placeholder = isCase ? 'In my pencil case there is …' : 'There is a …  /  The … is …';
-  const band = test ? testBand()
-    : `<div class="band write"><span>Schreiben</span><span>S.B. S. 20 · Üb. 12 ${isCase ? 'A' : 'B'}</span></div>`;
-  E.chip.textContent = test ? `Frage ${SES.done + 1} von ${SES.total}` : 'Schreib selbst';
-  E.card.innerHTML = band + `<div class="cbody"><div class="picwrap wide">${pic}</div><p class="wtask">${esc(task)}</p><div id="wmodel"></div></div>`;
+  const test = t.type === 'wtest', W = WRITE[t.w];
+  E.area.placeholder = typeof W.placeholder === 'function' ? W.placeholder(t) : W.placeholder;
+  E.area.rows = W.lines;
+  const band = test ? testBand() : `<div class="band write"><span>Schreiben</span><span>${esc(W.ref)}</span></div>`;
+  E.chip.textContent = test ? `Frage ${SES.done + 1} von ${SES.total}` : t.wieder ? 'Noch einmal' : 'Schreib selbst';
+  E.card.innerHTML = band + `<div class="cbody wbody"><div class="picwrap wide">${W.pic(t)}</div><p class="wtask">${esc(W.task(t))}</p><div id="wmodel"></div></div>`;
   restartAnim(E.card, 'pop');
   if (!test) E.tools.innerHTML = `<button class="tool keepfocus" type="button" data-act="wmodel">💡 Satzbau</button>`;
   mode('write');
@@ -2149,60 +2674,80 @@ function showWriteHelp() {
   const t = SES && SES.cur;
   const box = $('#wmodel');
   if (!t || !box || box.innerHTML) return;
-  box.innerHTML = t.type === 'wcase'
-    ? `<p class="pattern sm">In my pencil case there is a <i>Farbe Ding</i>,<br>there are <i>two Farbe Dinge</i> and …</p>`
-    : `<p class="pattern sm">There is a <i>Farbe Ding</i> on / under / next to the <i>desk / chair</i>.<br>There are <i>two Farbe Dinge</i> …</p>`;
+  box.innerHTML = `<p class="pattern sm">${WRITE[t.w].help(t)}</p>`;
   SES.hintUsed = true;
   focusInput();
 }
 const CHECK_LABEL = { Ding: 'Das richtige Ding', Farbe: 'Die richtige Farbe', Ort: 'Der richtige Ort', 'is/are': 'is / are' };
-function writeAnswer(val) {
-  const t = SES.cur;
-  if (val.trim().split(/\s+/).length < 3) { shake(E.area); toast('Schreib einen ganzen Satz.'); focusInput(); return; }
-  const isCase = t.type === 'wcase';
-  const facts = isCase ? null : roomFacts(t.room[t.target]);
-  const r = isCase ? checkCaseText(val, t.items) : checkRoomSentence(val, facts);
-  const perfect = r.bad.length === 0;
-  SES.first++;
-  S.stats.answers++;
-  logTime();
-  const key = isCase ? 'case' : 'scene';
-  S.write[key] = S.write[key] || { done: 0 };
-  if (perfect) {
-    SES.right++;
-    S.stats.right++;
-    S.write[key].done = (S.write[key].done || 0) + 1;
-    S.write[key].date = today();
-    SES.combo++;
-  } else SES.combo = 0;
-  const xp = perfect ? (SES.hintUsed ? 10 : 15) : r.score ? 5 : 0;
-  addXP(xp);
-  save();
-
-  SES.phase = 'feedback';
-  const models = isCase ? [modelCase(t.items)] : modelRoom(facts);
-  const items = [
-    ...r.ok.map(x => `<li class="ok">✓ ${esc(CHECK_LABEL[x] || x)}</li>`),
-    ...r.bad.map(x => `<li class="bad">✗ ${esc(x)}</li>`),
+// Höchstens drei Hinweise auf einmal, Großschreibung und Punkt in einer Zeile
+function checksHTML(r) {
+  const bad = r.bad.slice(0, 3), rest = r.bad.length - bad.length, form = r.form || [];
+  return [
+    ...(r.ok.length ? [`<li class="ok">✓ ${r.ok.map(x => esc(CHECK_LABEL[x] || x)).join(' · ')}</li>`] : []),
+    ...bad.map(x => `<li class="bad">✗ ${esc(x)}</li>`),
+    ...(rest > 0 ? [`<li class="bad">✗ Und noch ${rest === 1 ? 'eine Stelle' : rest + ' Stellen'}: Vergleich mit dem Bild.</li>`] : []),
+    ...(form.length ? [`<li class="bad">✗ ${form.map(esc).join(' ')}</li>`] : []),
     ...r.tips.map(x => `<li class="tipli">💡 ${esc(x)}</li>`)
   ].join('');
-  const cls = perfect ? 'good' : r.score ? 'almost' : 'bad';
-  E.card.innerHTML = `<div class="band ${cls}"><span>${perfect ? 'Perfekter Satz!' : r.score ? 'Fast!' : 'Schau nochmal'}</span><span>${xp ? '+' + xp + ' XP' : ''}</span></div>
-    <div class="cbody"><div class="picwrap wide">${isCase ? Scene.pencilCase(t.items) : roomSVG(t)}</div>
-    <ul class="checks">${items}</ul>
-    <div class="pair"><div class="pair-txt"><p class="model"><b>So geht’s:</b> ${models.map(esc).join('<br><b>oder:</b> ')}</p></div>${sayBtnText(models[0])}</div></div>`;
+}
+// Erster Versuch nicht perfekt: Die App sagt, was nicht passt, und das Kind bessert seinen Satz selbst aus.
+// Erst nach dem zweiten Versuch (oder „Lösung zeigen“) kommt der richtige Satz.
+function writeAnswer(val, zeigen) {
+  const t = SES.cur, W = WRITE[t.w];
+  if (!zeigen && val.trim().split(/\s+/).length < 2) { shake(E.area); toast('Schreib einen ganzen Satz.'); focusInput(); return; }
+  const r = W.check(val, t);
+  const perfect = r.bad.length === 0 && !(r.form || []).length;
+  const zweiter = !!t.versuch, zaehlt = !zweiter && !t.wieder;   // gezählt wird nur der allererste Versuch
+  if (zweiter && !perfect && !zeigen && val.trim() === t.versuch) { shake(E.area); toast('Bessere zuerst etwas aus.'); focusInput(); return; }
+  logTime();
+  const buch = S.write[t.w] = S.write[t.w] || { done: 0 };
+  let xp = 0;
+  if (zaehlt) {
+    SES.first++;
+    S.stats.answers++;
+    if (perfect) {
+      SES.right++;
+      S.stats.right++;
+      // „Geschafft“ zählt nur, was ohne die Hilfe „Satzbau“ gelungen ist
+      if (SES.hintUsed) buch.hilfe = (buch.hilfe || 0) + 1;
+      else { buch.done = (buch.done || 0) + 1; buch.date = today(); }
+      SES.combo++;
+      xp = SES.hintUsed ? 10 : 15;
+    } else SES.combo = 0;
+  } else if (perfect) { buch.fix = (buch.fix || 0) + 1; xp = 8; }
+  addXP(xp);
+  save();
+  const models = W.models(t);
+  const nochmal = !perfect && !zweiter && !zeigen;
+  if (nochmal) t.versuch = val.trim();
+  else if (!t.wieder) (SES.text = SES.text || []).push({ w: t.w, satz: perfect ? val.trim() : models[0], anfang: W.anfang ? W.anfang(t) : '' });
+  // Erst mit der Lösung gesehen: derselbe Satz kommt am Ende der Runde noch einmal, höchstens zwei, damit sie kurz bleibt
+  if (!nochmal && !perfect && !t.wieder && SES.queue.filter(x => x.wieder).length < 2) SES.queue.push({ ...t, versuch: '', wieder: true });
+  SES.phase = nochmal ? 'answer' : 'feedback';
+  const cls = perfect ? 'good' : r.score || nochmal ? 'almost' : 'bad';
+  const andere = perfect ? models.filter(m => norm(m) !== norm(val)) : models;
+  const titel = perfect ? (zweiter ? 'Ausgebessert – jetzt perfekt!' : W.lines > 2 ? 'Perfekt!' : 'Perfekter Satz!') : nochmal ? (r.score ? 'Fast! Bessere es aus' : 'Bessere es aus') : 'So geht’s';
+  E.card.innerHTML = `<div class="band ${cls}"><span>${titel}</span><span>${xp ? '+' + xp + ' XP' : ''}</span></div>
+    <div class="cbody wbody fb"><div class="picwrap wide">${W.pic(t)}</div>
+    <ul class="checks">${checksHTML(r)}</ul>
+    ${nochmal ? '' : `<div class="pair"><div class="pair-txt"><p class="model">${andere.length ? (perfect ? '<b>Auch richtig:</b> ' : '') + andere.map(esc).join('<br><b>oder:</b> ') : 'Hör ihn dir an und sprich nach.'}</p></div>${sayBtnText(models[0])}</div>`}
+    <div id="wmodel"></div></div>`;
+  E.wrap.scrollTop = 0;
+  const zeig = document.body.classList.contains('kb') && E.card.querySelector(nochmal ? '.checks' : '.pair');
+  if (zeig) E.wrap.scrollTop = zeig.getBoundingClientRect().top - E.wrap.getBoundingClientRect().top - 6;
   restartAnim(E.card, perfect ? 'pop' : 'nudge');
-  E.tools.innerHTML = '';
+  if (nochmal) E.chip.textContent = '2. Versuch';
+  E.tools.innerHTML = nochmal ? `<button class="tool keepfocus" type="button" data-act="wmodel">💡 Satzbau</button><button class="tool keepfocus" type="button" data-act="wzeigen">Lösung zeigen</button>` : '';
   bar();
-  if (perfect) sfx('ok'); else sfx('bad');
+  if (perfect) sfx('ok'); else if (!zeigen) sfx('bad');
   haptic();
-  if (S.settings.autoSpeak) speak(models[0]);
+  if (!nochmal && S.settings.autoSpeak) speak(models[0]);
   E.area.className = cls;
-  E.main.textContent = 'Weiter';
+  E.main.textContent = nochmal ? 'Nochmal prüfen' : 'Weiter';
   focusInput();
 }
 function writeTestAnswer(val) {
-  const t = SES.cur;
+  const t = SES.cur, W = WRITE[t.w];
   if (!val.trim() && !SES.emptyOnce) {
     SES.emptyOnce = true;
     shake(E.area);
@@ -2210,13 +2755,59 @@ function writeTestAnswer(val) {
     focusInput();
     return;
   }
-  const f = roomFacts(t.room[t.target]);
-  const r = val.trim() ? checkRoomSentence(val, f) : { score: 0, bad: ['leer gelassen'] };
-  SES.results.push({ id: 'w', sec: 'write', input: val.trim(), pts: r.score, max: 2, model: modelRoom(f)[0], bad: r.bad });
+  const r = val.trim() ? W.check(val, t) : { score: 0, bad: ['leer gelassen'] };
+  SES.results.push({ id: 'w', sec: 'write', title: W.satz, input: val.trim(), pts: r.score, max: 2, model: W.models(t)[0], bad: r.bad.concat(r.form || []) });
   logTime();
   save();
   sfx('tap');
   next();
+}
+
+// ---------- Piraten-Detektiv: Hören („Welcher Pirat ist es?“) und Lesen („True or false?“) ----------
+function showDetektiv(t) {
+  const hoeren = t.type === 'whear';
+  E.chip.textContent = hoeren ? 'Welcher Pirat ist es?' : 'Stimmt der Satz?';
+  E.tools.innerHTML = '';
+  if (hoeren) {
+    E.card.innerHTML = `<div class="band write"><span>Hören</span><span>Listening</span></div><div class="cbody wbody">
+      <button class="bigsay keepfocus" type="button" data-act="say" data-say="${esc(t.a.saetze.join(' '))}">🔊<span>Nochmal hören</span></button>
+      <button class="link" type="button" data-act="showText">Kein Ton? Text zeigen</button><p class="gq big" id="det-text" hidden>${esc(t.a.saetze.join(' '))}</p></div>`;
+    E.choices.innerHTML = t.a.bilder.map((p, i) => `<button class="btn choice bild" type="button" data-act="detektiv" data-i="${i}" aria-label="Bild ${i + 1}">${Scene.person([p])}</button>`).join('');
+  } else {
+    E.card.innerHTML = `<div class="band write"><span>Lesen</span><span>True or false?</span></div><div class="cbody wbody">
+      <div class="picwrap wide">${Scene.person(t.a.who)}</div><p class="gq">${esc(t.a.satz)}</p></div>`;
+    E.choices.innerHTML = '<button class="btn choice" type="button" data-act="detektiv" data-i="1">✓ true</button><button class="btn choice" type="button" data-act="detektiv" data-i="0">✗ false</button>';
+  }
+  restartAnim(E.card, 'pop');
+  mode('choices');
+  E.choices.className = 'choices grid2' + (hoeren ? ' bilder' : '');
+  if (hoeren) speak(t.a.saetze.join(' '));
+}
+function detektivAnswer(b) {
+  if (!SES || SES.phase !== 'answer') return;
+  const t = SES.cur, hoeren = t.type === 'whear', i = +b.dataset.i;
+  const soll = hoeren ? t.a.richtig : t.a.wahr ? 1 : 0;
+  const ok = i === soll;
+  E.choices.querySelectorAll('.choice').forEach(x => { x.disabled = true; if (+x.dataset.i === soll) x.classList.add('right'); });
+  if (!ok) { b.classList.add('wrong'); shake(b); }
+  SES.first++;
+  S.stats.answers++;
+  logTime();
+  const buch = S.write[hoeren ? 'hear' : 'read'] = S.write[hoeren ? 'hear' : 'read'] || { done: 0 };
+  if (ok) { SES.right++; S.stats.right++; SES.combo++; buch.done = (buch.done || 0) + 1; buch.date = today(); addXP(XP.mc); } else SES.combo = 0;
+  save();
+  SES.phase = 'feedback';
+  const body = E.card.querySelector('.cbody');
+  E.card.querySelector('.band').outerHTML = `<div class="band ${ok ? 'good' : 'bad'}"><span>${ok ? 'Richtig!' : 'Nicht ganz'}</span><span>${ok ? `+${XP.mc} XP` : ''}</span></div>`;
+  if (hoeren) { const x = $('#det-text'); if (x) x.hidden = false; const l = body.querySelector('.link'); if (l) l.remove(); }
+  else if (!t.a.wahr) body.insertAdjacentHTML('beforeend', `<div class="pair"><div class="pair-txt"><p class="model"><b>Richtig ist:</b> ${esc(t.a.richtig)}</p></div>${sayBtnText(t.a.richtig)}</div>`);
+  E.tools.innerHTML = '';
+  bar();
+  sfx(ok ? 'ok' : 'bad');
+  haptic();
+  E.next.hidden = false;
+  E.next.disabled = false;
+  E.next.textContent = 'Weiter';
 }
 
 // Neue Karte: Wort verdecken, aus dem Kopf tippen
@@ -2261,7 +2852,7 @@ function onSubmit() {
   if (SES.phase !== 'answer') return;
   if (t.type === 'test') return testAnswer(val);
   if (t.type === 'wtest') return writeTestAnswer(val);
-  if (t.type === 'wscene' || t.type === 'wcase') return writeAnswer(val);
+  if (t.type === 'write') return writeAnswer(val);
   const c = BY_ID[t.id];
   if (t.type === 'gtest') {
     if (!norm(val) && !SES.emptyOnce) {
@@ -2401,7 +2992,7 @@ function feedback(res, info, sched, xp) {
     ok: info.known ? 'Kannst du schon!' : t.type === 'intro' ? 'Super, gemerkt!' : 'Richtig!',
     noTo: 'Richtig – fast perfekt',
     hint: 'Richtig – mit Tipp',
-    typo: r.syn ? 'Fast! Anderes Wort' : 'Fast! Ein Tippfehler',
+    typo: r.klein ? 'Fast! Groß schreiben' : r.syn ? 'Fast! Anderes Wort' : 'Fast! Ein Tippfehler',
     wrong: r.confused ? 'Verwechselt!' : info.idk ? 'Kein Problem' : 'Nicht ganz'
   };
   const cls = good ? 'good' : res === 'typo' ? 'almost' : 'bad';
@@ -2409,11 +3000,13 @@ function feedback(res, info, sched, xp) {
   if (t.type === 'cloze') body += `<p class="ex big">${exHTML(w)}</p>`;
   body += `<div class="pair"><div class="pair-txt"><span class="de">${deHint(w)}</span><span class="en sm">${esc(w.en)}</span></div>${sayBtn(w)}</div>`;
   const typedVal = (info.input || '').trim();
-  if (res === 'typo' && !r.syn) body += `<div class="yours">Du: <s>${esc(typedVal)}</s> · richtig: <span class="fix">${diffMark(typedVal, r.near)}</span></div>`;
+  if (r.klein) body += `<div class="yours">Du: <s>${esc(typedVal)}</s></div><p class="note">Wochentage schreibt man im Englischen immer <b>groß</b>: ${esc(w.en)}</p>`;
+  else if (res === 'typo' && !r.syn) body += `<div class="yours">Du: <s>${esc(typedVal)}</s> · richtig: <span class="fix">${diffMark(typedVal, r.near)}</span></div>`;
   else if ((res === 'wrong' || r.syn) && typedVal && !info.idk) body += `<div class="yours">Du: <s>${esc(typedVal)}</s></div>`;
   if (r.syn) body += `<p class="note">${esc(r.syn.en)} passt auch – gesucht ist aber <b>${esc(w.en)}</b>.</p>`;
   if (r.confused) body += `<p class="note">${esc(r.confused.en)} heißt „${deHint(r.confused)}“.</p>`;
   if (res === 'noTo') body += `<p class="note">Bei Verben gehört das <b>to</b> dazu: <b>${esc(w.en)}</b></p>`;
+  if (res === 'ok' && typed && t.type !== 'cloze' && /[.!?]$/.test(w.en)) body += papierHTML(typedVal, w.en, true);
   if (info.known) body += `<p class="sched up">⚡ Die Karte startet gleich auf Stufe ${S.w[t.id].lv}.</p>`;
   if (t.type !== 'cloze' && w.exPlain) body += `<p class="ex">${exHTML(w)}</p>`;
   if (w.tip) body += `<p class="tip">💡 ${esc(w.tip)}</p>`;
@@ -2448,6 +3041,14 @@ function feedback(res, info, sched, xp) {
   }
 }
 
+// Richtig, aber klein getippt: Am Handy ist das egal, am Papier zählt es. Nur ein Hinweis, keine Strafe.
+function papierHTML(getippt, richtig, satzanfang) {
+  if (!getippt) return '';
+  if (/\bI\b/.test(richtig) && !/\bI\b/.test(getippt)) return '<p class="note">Am Papier: <b>I</b> (ich) schreibt man immer groß.</p>';
+  if (satzanfang && /^[A-Z]/.test(richtig) && getippt[0] !== richtig[0]) return `<p class="note">Am Papier mit großem Anfang: <b>${esc(richtig)}</b></p>`;
+  return '';
+}
+
 function feedbackGram(res, info, sched, xp) {
   const t = SES.cur, it = BY_ID[t.id];
   const good = res === 'ok';
@@ -2455,7 +3056,8 @@ function feedbackGram(res, info, sched, xp) {
   const needRetype = typed && (res === 'typo' || res === 'wrong');
   SES.phase = needRetype ? 'retype' : 'feedback';
   const cls = good ? 'good' : res === 'typo' ? 'almost' : 'bad';
-  const title = good ? 'Richtig!' : res === 'typo' ? 'Fast! Apostroph vergessen' : info.idk ? 'Kein Problem' : 'Nicht ganz';
+  const klein = !!(info.r && info.r.klein);
+  const title = good ? 'Richtig!' : klein ? 'Fast! Groß schreiben' : res === 'typo' ? 'Fast! Apostroph vergessen' : info.idk ? 'Kein Problem' : 'Nicht ganz';
   let body = '';
   if (it.form === 'pic') body += `<div class="picwrap sm">${Scene.prep(...it.pic)}</div>`;
   const sentence = it.form === 'order' ? esc(it.order) : gapHTML(it, it.main);
@@ -2463,6 +3065,8 @@ function feedbackGram(res, info, sched, xp) {
   const typedVal = (info.input || '').trim();
   if (!good && typedVal && !info.idk) body += `<div class="yours">Du: <s>${esc(typedVal)}</s></div>`;
   if (it.de && it.form === 'order') body += `<div class="qhint">${esc(it.de)}</div>`;
+  if (klein) body += '<p class="note">Wochentage schreibt man im Englischen immer <b>groß</b>.</p>';
+  else if (good && typed) body += papierHTML(typedVal, it.main, !it.pre || /[.!?→–]\s*$/.test(it.pre));
   if (it.why) body += `<p class="tip">💡 ${esc(it.why)}</p>`;
   body += schedLine(sched, it, good, res);
   if (needRetype) body += `<p class="retype">Schreib es einmal richtig:</p>`;
@@ -2500,7 +3104,9 @@ function retype(val) {
   const ok = c.kind === 'g' ? checkGram(c, val).res === 'ok' : check(c, val, t.type === 'cloze' ? 'cloze' : 'type').res === 'ok';
   if (ok) { sfx('tap'); logTime(); save(); return next(); }   // Ausbessern zählt als geübte Zeit
   shake(field());
-  if (c.kind !== 'g' && check(c, val, 'type').res === 'noTo') toast('Mit „to“ davor!');
+  const again = c.kind === 'g' ? checkGram(c, val) : check(c, val, 'type');
+  if (again.res === 'noTo') toast('Mit „to“ davor!');
+  if (again.klein) toast('Mit großem Anfangsbuchstaben!');
   focusInput();
 }
 
@@ -2666,6 +3272,9 @@ function berichtEingabe() {
   const exam = examMode();
   const unseen = CARDS.filter(c => !S.w[c.id]);
   const nn = newCounts();
+  // Freier Tag: nichts offen. Probe statt Runde: nur die Probe zählt (wie in Spell Legends: faellig 0, neu 0 oder 1)
+  const frei = exam && (heuteFrei() || today() === EXAM.date);
+  const probe = exam && !frei && stattRunde();
   return {
     app: 'wl', name: 'Word Legends', version: VERSION,
     heute: today(), zeit: clock(),
@@ -2677,18 +3286,26 @@ function berichtEingabe() {
       return { lv: st.lv, due: effDue(c), last: st.last, since: st.since, imZiel: inFocus(c), label: cardLabel(c), ok: st.ok, bad: st.bad };
     }),
     neuOffen: { ziel: unseen.filter(inFocus).length, gesamt: unseen.length },
-    heuteOffen: { faellig: missionDue().length, neu: nn.v + nn.g },
+    heuteOffen: frei ? { faellig: 0, neu: 0 } : probe ? { faellig: 0, neu: auftragHeute().dran ? 1 : 0 } : { faellig: missionDue().length, neu: nn.v + nn.g },
+    ...(EXAM ? { frei: freieTage() } : {}),
     // sekNeu, sekWdh, sekFehler: Annahmen der Lernforschung aus legends-status.js, bis es eigene Messwerte gibt
     regeln: {
       pausen: INTERVALS, maxPause: LEGEND_INTERVAL, maxStufe: 6, sicherAb: 3, fehlerMinus: 2,
       neuProTag: S.settings.newPerDay + GRAM_PER_DAY,
-      vorlauf: exam ? 2 : 1,             // wie lead in newQuota()
-      wdhLimit: exam ? REVIEW_CAP : 0,   // wie capReviews()
+      vorlauf: exam ? examLead() : 1,       // wie lead in newQuota()
+      wdhLimit: exam ? reviewCap() : 0,     // wie capReviews()
       paket: 1                           // Vokabeln einzeln; Grammatik in Dreiergruppen ändert die Tagesmenge kaum
     },
+    // Ziel-Karte: dieselben Balken, die das Kind sieht (nur zum Anzeigen in Legends HQ, zählt nicht für die Ampel)
+    ...(exam ? { fortschritt: fortschrittBericht() } : {}),
     log: S.log,         // bericht() trägt f, o, k von heute ein
     plaene: S.plaene    // bericht() friert hier den Plan je Termin ein
   };
+}
+
+function fortschrittBericht() {
+  const z = zielStand();
+  return { prozent: z.prozent, bereit: z.bereit, perfekt: z.perfekt, balken: [...z.balken, ...(z.auftraege ? [z.auftraege] : [])].map(b => ({ id: b.id, titel: b.titel, prozent: b.prozent })) };
 }
 
 // Ende einer Runde: den Tag ins Protokoll schreiben (Runde fertig?), dann melden und sichern.
@@ -2834,6 +3451,8 @@ const ACT = {
   start: () => startMission(),
   extraNew: () => startSession('extra', buildMission(5, 3)),
   practiceHard: () => startSession('practice', buildPractice(hardestIds(10))),
+  practiceUnit: b => startSession('practice', buildPractice(collectedCards().filter(c => c.kind !== 'g' && c.unit === b.dataset.u)
+    .sort((x, y) => S.w[x.id].lv - S.w[y.id].lv || S.w[y.id].bad - S.w[x.id].bad).slice(0, 10).map(c => c.id))),
   trainMisses: () => startSession('practice', buildPractice(lastMisses)),
   cards: b => cards(b.dataset.lv !== undefined ? b.dataset.lv : 'all'),
   filter: b => cards(b.dataset.f),
@@ -2866,7 +3485,20 @@ const ACT = {
     if (!p) return;
     if (p.kind === 'vocab') return cards('u:' + p.unit);
     if (p.kind === 'gram') return topicScreen(p.topic);
-    if (p.kind === 'write') return p.task === 'me' ? writeMe() : p.task === 'case' ? startWriteCase() : startWriteScene();
+    if (p.kind === 'auftrag') return p.ids.length === 1 ? auftragSheet(p.ids[0]) : auftraegeScreen();
+    if (p.kind === 'write') return p.task === 'me' ? writeMe() : startWrite(p.task);
+  },
+  auftrag: b => auftragSheet(b.dataset.id),
+  auftragDanach: b => { home(); auftragSheet(b.dataset.id); },
+  auftraege: () => auftraegeScreen(),
+  landgang: () => landgangSheet(),
+  zettel: () => zettelScreen(),
+  balken: b => {
+    const x = balkenListe().find(y => y.id === b.dataset.id);
+    if (!x) return;
+    if (x.auftraege) return auftraegeScreen();
+    if (x.gram) return rulesScreen();
+    return cards('u:' + x.units[0]);
   },
   rules: () => rulesScreen(),
   topic: b => topicScreen(b.dataset.t),
@@ -2874,8 +3506,12 @@ const ACT = {
   examGo: () => examGo(),
   warmup: () => startSession('practice', buildWarmup()),
   writeHub: () => writeHub(),
-  writeCase: () => startWriteCase(),
-  writeScene: () => startWriteScene(),
+  write: b => startWrite(b.dataset.id),
+  hear: () => startDetektiv('hear'),
+  read: () => startDetektiv('read'),
+  detektiv: b => detektivAnswer(b),
+  showText: b => { const d = $('#det-text'); if (d) d.hidden = false; b.remove(); },
+  wzeigen: () => { if (SES && SES.cur && SES.phase === 'answer') writeAnswer(E.area.value, true); },
   writeMe: () => writeMe(),
   starter: b => insertStarter(b.dataset.s),
   checkMe: () => showMeResult()
@@ -2897,7 +3533,7 @@ app.addEventListener('change', e => {
   save();
   if (el.checked) { sfx('ok'); haptic(); }
   const y = scrollY;
-  home();
+  if (screen === 'zettel') zettelScreen(); else home();
   scrollTo(0, y);
 });
 // Tipp-/Lautsprecher-Knöpfe sollen die Tastatur nicht schließen
@@ -2918,11 +3554,12 @@ window.WL = {
   get state() { return S; },
   today,
   check: (id, input, kind) => check(BY_ID[id], input, kind || 'type'),
-  get ses() { return SES && { cur: SES.cur, phase: SES.phase, how: SES.how, word: SES.cur && BY_ID[SES.cur.id], left: SES.queue.length, tiles: SES.tiles }; },
+  get ses() { return SES && { cur: SES.cur, phase: SES.phase, how: SES.how, word: SES.cur && BY_ID[SES.cur.id], done: SES.done, left: SES.queue.length, tiles: SES.tiles }; },
   checkGram: (id, input) => checkGram(BY_ID[id], input),
   room: (text, f) => checkRoomSentence(text, f),
   caseText: (text, items) => checkCaseText(text, items),
   meText: text => checkMeText(text),
+  satz: (w, text, t) => WRITE[w].check(text, t),
   counts: () => ({ due: missionDue().length, ...newCounts(), unseenV: unseenWords().length, unseenG: unseenGram().length }),
   // Lagebericht frisch rechnen (wie er an Legends HQ ginge) · Ampel dazu (opt: { abend: true }) · Eingabe dafür
   bericht() { PLAN = null; return planNow().bericht; },
