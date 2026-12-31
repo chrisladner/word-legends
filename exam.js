@@ -39,8 +39,8 @@ window.EXAM = {
   title: 'Englisch-Schularbeit',
   units: ['u3', 'u4'],
   topics: ['havegot', 'wann', 'havegotq', 'plural', 'tobe', 'tobeneg', 'tobeq', 'short'],
-  neuBis: '2027-01-08',
-  neuMax: { v: 12, g: 12 },
+  neuBis: '2027-01-07',
+  neuMax: { v: 18, g: 12 },
   wdhMax: 45,
   tage: {
     '2026-12-30': { wdh: 15, v: 6, g: 6 },   // falls die neue Version schon am Vorabend aufgeht
@@ -51,7 +51,7 @@ window.EXAM = {
     '2027-01-12': { wdh: 60 },
     '2027-01-13': { v: 0, g: 0 }
   },
-  frueh: ['u4d-', 'u4-morning', 'u4-lunchtime', 'u4-afternoon', 'u4-evening', 'u4-night', 'u4-hot', 'u4-cold', 'u4-sad', 'u4-angry', 'u4-excited', 'u4-bored', 'u4-hungry', 'u4-nervous', 'u4-proud', 'u4-football', 'u4-because', 'u4-friend', 'u4-room', 'u4-help', 'u4-still', 'u3-very', 'u3-tired', 'u3-scared'],
+  frueh: ['u4d-', 'u4-morning', 'u4-lunchtime', 'u4-afternoon', 'u4-evening', 'u4-night', 'u4-hot', 'u4-cold', 'u4-sad', 'u4-angry', 'u4-excited', 'u4-bored', 'u4-hungry', 'u4-nervous', 'u4-proud', 'u4-football', 'u4-because', 'u4-friend', 'u4-room', 'u4-help', 'u4-still', 'u3-very', 'u3-tired', 'u3-scared', 'u3-goodidea', 'u3-yourturn', 'u3-teeth', 'u3-tall', 'u3-shoulder'],
   hilft: ['u1c-', 'u1k-', 'u1b-tshirt', 'u2-happy', 'u2-big', 'u2-small', 'u2-parrot'],   // Farben, Kleidung · happy, big, small stehen auch in den Word Files
   frei: { '2027-01-01': 'Frohes neues Jahr! Morgen geht es weiter, nachholen musst du nichts.' },
   leicht: ['2027-01-06'],

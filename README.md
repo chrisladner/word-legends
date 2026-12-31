@@ -35,7 +35,7 @@ einmal geöffnet wurde.
 Bis zum Datum in `exam.js` läuft die App im Schularbeits-Modus. Alle Felder sind im Kopf von `exam.js` erklärt.
 Nach dem Datum ist alles wieder normal (neueste Unit = Schwerpunkt).
 
-| | Schularbeits-Modus (Stand `wl-v12`) |
+| | Schularbeits-Modus (Stand `wl-v13`) |
 |---|---|
 | Startseite | Ziel-Karte: zuerst „Deine Mission heute“ mit Start-Knopf, darunter Prozent und Balken mit Ziellinie, dann „Schreiben“ und „Der Zettel“ (Checkliste mit allen Punkten der Lehrerin) |
 | Units und Themen | alle in `units` zählen gleich; Grammatik-Themen in der Reihenfolge von `topics`, max. 3 neue Themen pro Tag |
@@ -51,8 +51,8 @@ Nach dem Datum ist alles wieder normal (neueste Unit = Schwerpunkt).
 | Nach der Mission | „Noch Lust? Das ist Zugabe“: Piraten-Detektiv und Freies Üben. Nichts davon ist Pflicht. Nach der Probe und am letzten Abend steht dort nichts mehr |
 | Woche danach | 7 Tage lang höchstens 20 Karten pro Tag (`RUHE_TAGE`, `RUHE_CAP`), die dringendsten zuerst. Vorher kamen am Tag nach der Schularbeit alle gleichzeitig fälligen Karten auf einmal |
 
-Simuliert mit dem echten App-Code (85 % richtig, 10 % des Neuen schon bekannt): im Mittel rund 15 Minuten je Übungstag, höchster
-Tag rund 19, am Testtag 94 % der Karten auf Stufe 3 oder höher; mit einem ausgelassenen Tag gleich viel, mit 75 % richtig 90 %.
+Simuliert mit dem echten App-Code (alle Vokabeln neu, 85 % richtig, 10 % schon bekannt): im Mittel rund 16 Minuten je Übungstag,
+höchster Tag rund 21, am Testtag 93 % der Karten auf Stufe 3 oder höher.
 
 Für die nächste Schularbeit `exam.js` anpassen: `id`, Datum, Units, Themen, Aufträge (neue ids!), Punkte vom Zettel, dazu
 `eingetragen: 'JJJJ-MM-TT'` (Tag des Eintrags, setzt `/stoff`). Dieser Termin gilt als „von Mama/Papa“: In den Einstellungen ist
@@ -87,12 +87,14 @@ In `words.js` einen weiteren Block an `window.UNITS` anhängen (Format steht obe
 Einfachster Weg: Foto der Vokabelseite an Claude schicken („neue Unit für Word Legends“).
 ids nie ändern oder wiederverwenden, sonst geht der Fortschritt verloren.
 Lässt sich der gespeicherte Stand einmal nicht lesen, hebt die App ihn unter `wordlegends.v1.kaputt` auf, statt ihn zu überschreiben.
-Danach `VERSION` hochzählen, in `sw.js` **und** oben in `app.js` (Stand `wl-v12`; die Version steht auch im
+Danach `VERSION` hochzählen, in `sw.js` **und** oben in `app.js` (Stand `wl-v13`; die Version steht auch im
 Lagebericht und in der Sicherung), und neu veröffentlichen. `wl-v11` (11.11.2026) bringt nur die neue Kopie von
 `legends-status.js` (Legends HQ `hq-v5`: Leseblatt und Probe-Schularbeit von Spell Legends); Berichte und Ampel von
 Word Legends bleiben Zeichen für Zeichen gleich. Die Nummer `wl-v10` ist für das Auffüllen alter Units vergeben
-(gebaut, noch nicht veröffentlicht) und in `wl-v11` und `wl-v12` nicht enthalten. `wl-v12` bringt Unit 4, neue Grammatik-Themen, das
+(gebaut, noch nicht veröffentlicht) und in `wl-v11` bis `wl-v13` nicht enthalten. `wl-v12` bringt Unit 4, neue Grammatik-Themen, das
 Schreib-Training mit `schreiben.js`, Aufträge, freie Tage und die geänderte Auswahl der Wiederholungen vor einer Schularbeit.
+`wl-v13` ändert Zahlen in `exam.js` und zwei Sätze dazu: höchstens 18 statt 12 neue Vokabeln am Tag, nach Plan sind sie einen Tag früher alle da.
+Mit 12 am Tag reicht es bis zur Probe nur für 90 der 113 Vokabeln, nach einem freien Tag für noch weniger.
 
 So kommt ein Update aufs iPhone (seit `wl-v5`): Mit Internet holt der Offline-Cache die App-Dateien
 immer frisch vom Server (höchstens 2,5 s warten, sonst Cache). Ein neuer `VERSION`-Stand wird beim Öffnen
